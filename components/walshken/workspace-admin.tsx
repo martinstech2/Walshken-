@@ -7,6 +7,7 @@ import {StaffPerformance} from "./staff-performance";
 import {StaffTeamSettings,type StaffTeamLifecycleData} from "./staff-team-discovery";
 import {StripeIntegrationGuide} from "./stripe-integration";
 import {ReminderSchedulerSettings} from "./reminder-scheduler-settings";
+import {EmployeeOnboarding} from "./employee-onboarding";
 import { useState, type FormEvent } from "react";
 import { inquiryStatuses } from "@/lib/walshken/customer-status";
 import { countries, countryName, divisions, providers, roleNames, roles, type Role } from "@/lib/walshken/catalog";
@@ -33,6 +34,7 @@ function Employees({actor,data,refresh,rolesOnly,setQuery}:{actor:Viewer;data:Vi
     setQuery(new URLSearchParams({page:String(page),q:query}).toString());
   }
   return <>
+    {!rolesOnly && actor.role === "super_admin" && <EmployeeOnboarding timeZone={actor.timeZone}/>}
     {rolesOnly&&<Panel title="Role hierarchy" note="Roles are enforced by the server and combined with employee and department scope.">
       <div className="role-grid">{roles.map((role,index)=><div className="person-card" key={role}><span className="icon-tile"><Icon name="shield" size={17}/></span><div><strong>{roleNames[role]}</strong><small>{["Organization-wide settings and permissions","Administration within assigned scope","Compensation and payroll within assigned scope","Assigned staff and operational approvals","Own records and granted collaboration","Explicitly granted resources"][index]}</small></div></div>)}</div>
     </Panel>}
@@ -211,7 +213,7 @@ function Integrations({data,refresh}:{data:ViewData;refresh:()=>void}){
         <div className="integration-label"><Icon name="plug" size={17}/>{provider.category}</div>
         {provider.id==="resend"&&<>
           <p className="form-note">Enter a sending key and an address on a domain verified in Resend. Choose Save credentials to enable a new connection. Optional email updates respect each recipient’s email preference. Scheduled email runs when the reminder scheduler calls the workspace.</p>
-          {data.clientBilling&&<p className="form-note">For delivery status, register <code>/api/client-email/resend</code> using this deployment’s URL in Resend. Select delivered, delayed, bounced, complained and failed events, then save the signing secret below. Email sending works with the sender and API key.</p>}
+          <p className="form-note">For delivery status, register <code>/api/client-email/resend</code> using this deployment’s URL in Resend. Select delivered, delayed, bounced, complained and failed events, then save the signing secret below. Review and approve invitation recipients under Employees.</p>
         </>}
         {provider.id==="stripe"&&data.stripeSetup&&<StripeIntegrationGuide setup={data.stripeSetup} refresh={refresh}/>}
         {provider.id==="document-storage-review"&&!current&&data.documentBucket&&<p className="form-note">Using the existing encrypted storage connection with the separate private bucket {data.documentBucket}. Dedicated document credentials can be configured here.</p>}

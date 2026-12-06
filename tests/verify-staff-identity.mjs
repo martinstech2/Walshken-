@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
 
 export async function verifyStaffIdentity({request,admin,adminMfa,enroll,db,secret}) {
   const account = (email) => ({email,password:secret(),cookie:""});
@@ -84,9 +85,14 @@ export async function verifyStaffIdentity({request,admin,adminMfa,enroll,db,secr
   const invite=await request("employees/add",201,admin,{name:"Email workflow",email:mailbox.email,employeeNo:"LEGACY-01",role:"employee"});
   assert.ok(invite.code);
   assert.equal(invite.temporaryPassword,undefined);
-  await request("session/activate",200,mailbox,{email:mailbox.email,password:mailbox.password,code:invite.code});
-  await request("session/login",200,mailbox,{email:mailbox.email,password:mailbox.password});
   const mailboxId=(await request("view/employees?q=legacy-01",200,admin)).rows[0].id;
+  const siblingCode=secret();
+  await db.prepare("INSERT INTO invitations(id,employee_id,code_hash,expires_at) VALUES(?,?,?,?)",[
+    randomUUID(),mailboxId,createHash("sha256").update(siblingCode).digest("hex"),new Date(Date.now()+60_000).toISOString(),
+  ]).run();
+  await request("session/activate",200,mailbox,{email:mailbox.email,password:mailbox.password,code:invite.code});
+  await request("session/activate",403,mailbox,{email:mailbox.email,password:secret(),code:siblingCode});
+  await request("session/login",200,mailbox,{email:mailbox.email,password:mailbox.password});
   const mailboxReset=await request("employees/temporary-password",200,admin,{id:mailboxId});
   process.env.WALSHKEN_STAFF_IDENTITY_ENABLED="0";
   try {

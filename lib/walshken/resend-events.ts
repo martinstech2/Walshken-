@@ -46,13 +46,17 @@ export async function verifyResendEvent(request:Request,secret:string) {
   return {state,receipt,time:created.toISOString()};
 }
 
-export async function receiveResendEvent(db:Db,request:Request) {
-  const event=await verifyResendEvent(request,process.env.WALSHKEN_RESEND_WEBHOOK_SECRET??"");
-  if(event)await run(db,`INSERT INTO walshken_email_receipts(receipt_id,state,event_at,recorded_at) VALUES(?,?,?,?)
+export async function saveResendEvent(db:Db,event:NonNullable<Awaited<ReturnType<typeof verifyResendEvent>>>) {
+  await run(db,`INSERT INTO walshken_email_receipts(receipt_id,state,event_at,recorded_at) VALUES(?,?,?,?)
     ON CONFLICT(receipt_id) DO UPDATE SET state=excluded.state,event_at=excluded.event_at,recorded_at=excluded.recorded_at
     WHERE excluded.event_at>walshken_email_receipts.event_at
       AND (walshken_email_receipts.state='Delayed' OR excluded.state<>'Delayed')
       AND (walshken_email_receipts.state<>'Complained' OR excluded.state='Complained')`,event.receipt,event.state,event.time,now());
+}
+
+export async function receiveResendEvent(db:Db,request:Request) {
+  const event=await verifyResendEvent(request,process.env.WALSHKEN_RESEND_WEBHOOK_SECRET??"");
+  if(event)await saveResendEvent(db,event);
   return json({ok:true});
 }
 

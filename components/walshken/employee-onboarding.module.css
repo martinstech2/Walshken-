@@ -1,0 +1,33 @@
+.dashboard { display: grid; gap: 13px; min-width: 0; }
+.toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; }
+.summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+  margin: 0;
+  gap: 7px;
+}
+.summary > div {
+  display: flex;
+  flex-direction: column-reverse;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 10px 12px;
+  background: #f4f7fd;
+  border: 1px solid #dfe8f5;
+  border-radius: 9px;
+}
+.summary dt { color: #4c5e79; font-size: 11px; line-height: 1.27; }
+.summary dd { margin: 0; font-size: 20px; font-weight: 730; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.filters { align-items: end; margin-bottom: 0; }
+.filters > span { color: #4c5e79; padding-bottom: 9px; font-size: 12px; }
+.confirmation { padding: 13px 14px; border: 1px solid #aec2e9; border-radius: 9px; background: #f4f7fd; }
+.confirmation h3 { margin: 0 0 5px; font-size: 15px; }
+.confirmation p { margin: 0 0 10px; overflow-wrap: anywhere; }
+.confirmation :global(.row-actions) { display: flex; flex-wrap: wrap; }
+.employee { display: flex; flex-direction: column; align-items: flex-start; min-width: 110px; gap: 3px; overflow-wrap: anywhere; }
+.employee small { color: #4c5e79; }
+
+@media (max-width: 560px) {
+  .summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .filters > span { padding-bottom: 0; }
+}

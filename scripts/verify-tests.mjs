@@ -26,6 +26,8 @@ const suites = {
   "public-seo": ["tests/verify-public-seo.mjs"],
   staff: ["tests/verify-staff.mjs"],
   "staff-identity": ["tests/verify-staff.mjs", { WALSHKEN_TEST_STAFF_IDENTITY: "1" }],
+  "employee-onboarding": ["tests/verify-employee-onboarding.mjs"],
+  "employee-roster-import": ["tests/verify-employee-roster-import.mjs"],
   "staff-search": ["tests/verify-staff-search.mjs"],
   "management-teams": ["tests/verify-staff.mjs", { WALSHKEN_TEST_MANAGEMENT_TEAMS: "1" }],
   "preview-maintenance-auth": ["tests/verify-preview-maintenance-auth.mjs"],

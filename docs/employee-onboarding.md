@@ -1,0 +1,25 @@
+# Walshken employee onboarding
+
+## Review the roster
+
+Use the supplied roster file as a private input to `ops/import-employee-roster.mjs`. The planner matches existing staff by exact case-insensitive email, reuses matching departments, and provides a snapshot fingerprint for review. It retains existing account passwords and role assignments. New staff start with the Employee role. Department names and designations come from the roster. Assign managers, divisions, offices, and any elevated role explicitly when the source establishes them.
+
+Review shared or generic mailboxes, repeated names or mailbox local parts, and external addresses before releasing invitations. The plan records held rows. An approved roster input may include `approved_email_rows` with the exact reviewed row numbers. A Super Admin can also approve an exact current address in the invitation dashboard.
+
+Use the private dry-run report to check the target, counts, proposed usernames, and matched accounts. Apply only the matching fingerprint. Keep input and credential reports outside the checkout. The credential report is created with private file permissions. A code can be used once within 48 hours to set a permanent password. The dedicated `super-admin` account uses the existing MFA enrollment gate.
+
+Use `--target local` for a disposable dry run or `--target preview` for a hosted dry run and import. The hosted mode requires the isolated branch reference, `WALSHKEN_CLIENT_PREVIEW_SCHEMA=walshken_client_qa`, the protected `WALSHKEN_ONBOARDING_SUPABASE_TOKEN`, and a branch-scoped TLS `WALSHKEN_ONBOARDING_DATABASE_URL`. The CLI checks the branch's parent project, data isolation, and required migrations before opening the import.
+
+## Protect live staff and history
+
+Run import verification in a disposable database or a verified isolated branch of the existing Walshken Supabase project. The import does not write to the shared production database. Apply the onboarding migration and review the runtime permissions for the isolated target before testing there.
+
+The cleanup plan only archives an explicitly reviewed demo employee that has no protected references. It retains the employee identity and history, revokes outstanding sessions and codes, and records the action. The private input can specify `archive_employees`, `pause_custom_roles`, and `review_units` with exact record identifiers and review rationale. Explicitly reviewed unused custom roles can be paused. Organizational units are listed with dependency evidence so review can preserve department, designation, office and reporting history. Keep existing roles and reporting links in place where the screenshot contains no replacement.
+
+## Send invitations
+
+The dashboard is under **Employees → Employee onboarding** for a Super Admin with MFA. A release must apply the database migration before enabling onboarding. Saving Resend settings does not send invitations. For production delivery, enable `WALSHKEN_EMPLOYEE_ONBOARDING_SEND_ENABLED=1` only after the owner approves the rollout and configures a verified sender. The preview send action stays disabled. Each bulk send and retry requires an explicit confirmation in the dashboard.
+
+Configure the signed Resend webhook shown in **Integrations** to track delivered, delayed, bounced, complained and failed receipts. Keep click tracking disabled for activation links. The dashboard distinguishes provider acceptance from delivery, and delivery from account activation. Invitations contain an individual link to set a password. The portal stores activation codes as digests and keeps any retry payload encrypted only while required.
+
+Use `node scripts/verify-tests.mjs employee-onboarding employee-roster-import staff-identity` to recheck import, permissions, activation, mail gating, and receipt processing with an isolated database and a fake provider.

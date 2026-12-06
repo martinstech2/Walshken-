@@ -129,6 +129,17 @@ export async function login(request: Request, action: string, data: Record<strin
     if (!active) return fail(403,"The invitation is invalid or has expired.");
     const changed = await run(tx,"UPDATE invitations SET consumed_at=? WHERE id=? AND consumed_at IS NULL AND expires_at>?",consumed,invite.id,consumed);
     if (!changed.count) return fail(409, "This invitation was already used.");
+    if (data.onboardingActivation === true) {
+      const verified = await run(tx,`UPDATE staff_onboarding_roster roster SET verified_email=delivery.to_email,email_verified_at=?::timestamptz
+        FROM staff_onboarding_deliveries delivery JOIN employees e ON e.id=delivery.employee_id AND e.org_id=delivery.org_id
+        WHERE roster.employee_id=? AND roster.org_id=? AND roster.email_approved
+          AND delivery.employee_id=roster.employee_id AND delivery.org_id=roster.org_id
+          AND delivery.invitation_id=? AND delivery.state='Accepted' AND delivery.provider_receipt IS NOT NULL
+          AND delivery.to_email=roster.approved_email AND delivery.to_email=lower(trim(e.email))`,
+        consumed,invite.employee_id,orgId,invite.id);
+      if (!verified.count) return fail(409,"This email invitation is unavailable. Ask your administrator to check the invitation status.");
+    }
+    await run(tx,"UPDATE invitations SET consumed_at=? WHERE employee_id=? AND consumed_at IS NULL",consumed,invite.employee_id);
     await run(tx, `INSERT INTO credentials (employee_id,password_hash) VALUES (?,?)
       ON CONFLICT(employee_id) DO UPDATE SET password_hash=excluded.password_hash,updated_at=excluded.updated_at${identity || existing?.pending ? ",temporary_password_expires_at=NULL" : ""}`, invite.employee_id, hash);
     await run(tx, "UPDATE employees SET activated_at=COALESCE(activated_at,?) WHERE id=?",consumed,invite.employee_id);
