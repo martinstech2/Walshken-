@@ -38,25 +38,14 @@ export async function localRosterDatabase() {
 }
 
 async function approvedPreviewDatabase() {
-  const branch = process.env.WALSHKEN_CASE_FILE_QA_BRANCH_REF;
+  const projectRef = process.env.WALSHKEN_CLIENT_PREVIEW_PROJECT_REF;
   const schema = process.env.WALSHKEN_CLIENT_PREVIEW_SCHEMA;
-  const token = process.env.WALSHKEN_ONBOARDING_SUPABASE_TOKEN;
-  const target = new URL(process.env.WALSHKEN_ONBOARDING_DATABASE_URL ?? "about:blank");
-  if (!branch || !/^[a-z0-9]{20}$/.test(branch) || branch===originalProject || schema!=="walshken_client_qa" || !token ||
-      !["postgres:","postgresql:"].includes(target.protocol) || target.pathname!=="/postgres" || target.search || target.hash || !target.password) {
-    throw new Error("Configure the operator URL, Management token and verified isolated Casework preview branch.");
-  }
-  const direct = target.hostname===`db.${branch}.supabase.co` && target.username==="postgres" && (!target.port || target.port==="5432");
-  const pooler = /^[a-z0-9-]+\.pooler\.supabase\.com$/.test(target.hostname) && target.username===`postgres.${branch}` && target.port==="5432";
-  if (!direct && !pooler) throw new Error("Use the exact isolated preview owner endpoint or session pooler supplied by Supabase.");
-  const result = await fetch(`https://api.supabase.com/v1/projects/${originalProject}/branches`,{
-    headers:{Authorization:"Bearer "+token},redirect:"error",signal:AbortSignal.timeout(10000),
-  });
-  if (!result.ok) throw new Error("Unable to verify the preview branch against the Walshken Supabase project.");
-  const branches = await result.json();
-  if (!Array.isArray(branches) || !branches.some(item=>item.project_ref===branch && item.parent_project_ref===originalProject &&
-      item.is_default===false && item.with_data===false && !item.deletion_scheduled_at)) {
-    throw new Error("The database must be a data-less development branch of the existing Walshken Supabase project.");
+  const target = new URL(process.env.WALSHKEN_ONBOARDING_DATABASE_URL ?? process.env.DATABASE_URL ?? "about:blank");
+  if (projectRef !== originalProject || schema !== "walshken_client_qa"
+    || !["postgres:","postgresql:"].includes(target.protocol) || target.pathname !== "/postgres"
+    || target.hostname !== `db.${projectRef}.supabase.co` || target.username !== `${schema}_runtime`
+    || (target.port && target.port !== "5432") || !target.password || target.search || target.hash) {
+    throw new Error("Configure the restricted TLS database URL for the existing Walshken Preview schema.");
   }
   const {Client} = await import("pg");
   const ca = process.env.WALSHKEN_DATABASE_CA?.trim();
@@ -64,10 +53,12 @@ async function approvedPreviewDatabase() {
   await client.connect();
   try {
     await client.query('SET search_path TO "walshken_client_qa", pg_catalog');
-    const {rows:[scope]} = await client.query(`SELECT current_schema() AS schema,
+    const {rows:[scope]} = await client.query(`SELECT current_schema() AS schema,current_user AS login_name,
       to_regclass('client_preview_migration_ledger') IS NOT NULL AS baseline,
       to_regclass('staff_onboarding_roster') IS NOT NULL AS onboarding`);
-    if (scope.schema!==schema || !scope.baseline || !scope.onboarding) throw new Error("Install the reviewed onboarding schema in the isolated branch first.");
+    if (scope.schema!==schema || scope.login_name!==`${schema}_runtime` || !scope.baseline || !scope.onboarding) {
+      throw new Error("Install and verify the restricted onboarding schema in the existing Walshken project first.");
+    }
     const query = async (sql, values) => {
       const row = await client.query(sql,values);
       return {rows:row.rows,count:row.rowCount ?? 0};
