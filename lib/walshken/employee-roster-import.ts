@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { passwordHash } from "./passwords";
 import type { Db } from "./database";
 import { all, one, orgId, run } from "./server";
 
@@ -18,7 +19,7 @@ type Reference = { relation: string; attribute: string; selectable: boolean };
 type Enrollment = {
   row: number | null; name: string; email: string | null; username: string;
   department: string | null; designation: string | null; role: string; activationStatus: string;
-  activationCode?: string; activationExpiresAt?: string; hold: string | null;
+  initialPassword?: string; hold: string | null;
 };
 
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -291,12 +292,13 @@ export async function applyEmployeeRoster(db: Db, source: unknown, fingerprint: 
       }
       departmentIds.set(department.name,id);
     }
-    const issue = async (employeeId: string) => {
-      const activationCode = randomBytes(27).toString("base64url");
-      const activationExpiresAt = new Date(Date.parse(at) + 48*3600_000).toISOString();
-      await run(tx,"INSERT INTO invitations(id,employee_id,code_hash,expires_at) VALUES(?,?,?,?)",randomUUID(),employeeId,digest(activationCode),activationExpiresAt);
-      await audit("Private roster activation issued","employee",employeeId);
-      return {activationCode,activationExpiresAt,activationStatus:"Pending activation"};
+    const issuePermanentPassword = async (employeeId: string) => {
+      const initialPassword = randomBytes(24).toString("base64url");
+      const hash = await passwordHash(initialPassword);
+      const inserted = await run(tx,"INSERT INTO credentials(employee_id,password_hash,updated_at) VALUES(?,?,?) ON CONFLICT(employee_id) DO NOTHING",employeeId,hash,at);
+      if (inserted.count !== 1) throw new Error("A credential appeared during roster provisioning. Refresh the import plan.");
+      await audit("Permanent employee password provisioned","employee",employeeId);
+      return {initialPassword,activationStatus:"Active — permanent password provisioned"};
     };
     for (const row of plan.selected) {
       const target = row.current?.id ?? randomUUID();
@@ -317,7 +319,7 @@ export async function applyEmployeeRoster(db: Db, source: unknown, fingerprint: 
       }
       accounts.push({row:row.row,name:row.display_name,email:row.current?.email ?? row.email,username:row.username,
         department:row.department,designation:row.designation,role:row.role,hold:row.hold,activationStatus:row.activationStatus,
-        ...(row.mayIssue ? await issue(target) : {})});
+        ...(row.mayIssue ? await issuePermanentPassword(target) : {})});
     }
     for (const candidate of plan.cleanup) {
       if (!candidate.eligible) continue;
@@ -342,10 +344,10 @@ export async function applyEmployeeRoster(db: Db, source: unknown, fingerprint: 
         VALUES(?,?,?,'Walshken Super Admin','super-admin','super_admin','Workspace administrator','ZZ','','UTC',0)`,target,orgId,"WK-ONBOARDING-ADMIN");
       await audit("Dedicated Super Admin created for MFA enrollment","employee",target);
       accounts.push({row:null,name:"Walshken Super Admin",email:null,username:"super-admin",department:null,designation:"Workspace administrator",
-        role:"super_admin",hold:null,...await issue(target)});
+        role:"super_admin",hold:null,...await issuePermanentPassword(target)});
     } else if (plan.admin) {
       accounts.push({row:null,name:plan.admin.name,email:plan.admin.email,username:"super-admin",department:null,designation:plan.admin.title || null,
-        role:"super_admin",hold:null,activationStatus:"Existing credentials retained"});
+        role:"super_admin",hold:null,activationStatus:plan.admin.has_credentials ? "Existing credentials retained" : "Existing Super Admin account requires secure credential review"});
     }
     await writeCredentialReport({totals:plan.totals,accounts});
     return { ...plan.totals, createdEmployees:plan.selected.filter(row=>!row.current).length,
