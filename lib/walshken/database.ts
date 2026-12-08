@@ -92,7 +92,7 @@ function pooledPostgres(url: string) {
   const preview = process.env.VERCEL_ENV === "preview";
   const caseFilePreview = preview && process.env.WALSHKEN_CASE_FILE_ENABLED === "1";
   if (caseFilePreview) {
-    requireCaseFilePreviewTarget(url, process.env.WALSHKEN_CLIENT_PREVIEW_SCHEMA, process.env.WALSHKEN_CASE_FILE_QA_BRANCH_REF);
+    requireCaseFilePreviewTarget(url, process.env.WALSHKEN_CLIENT_PREVIEW_SCHEMA, process.env.WALSHKEN_CLIENT_PREVIEW_PROJECT_REF);
   }
   const config: import("pg").PoolConfig = { connectionString: url };
   if (ca || caseFilePreview) {
