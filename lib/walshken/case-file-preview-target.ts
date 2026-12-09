@@ -1,12 +1,12 @@
 const walshkenProjectRef = "ssggjxyexwkshtcypsaq";
 const walshkenPreviewSchema = "walshken_client_qa";
-const walshkenPoolerHost = /^aws-\\d+-us-west-2\\.pooler\\.supabase\\.com$/;
+const walshkenPoolerHost = /^aws-\d+-us-west-2\.pooler\.supabase\.com$/;
 
 type TargetPart = "CONFIG" | "URL" | "PROTOCOL" | "DATABASE" | "HOST" | "USER" | "PORT" | "PASSWORD" | "QUERY";
 
 function mismatch(part: TargetPart) {
   return Object.assign(new Error("Case file Preview database target does not match the approved Walshken project and isolated schema."), {
-    code: `CASE_FILE_PREVIEW_${part}_MISMATCH`,
+    code: \`CASE_FILE_PREVIEW_\${part}_MISMATCH\`,
   });
 }
 
@@ -22,13 +22,13 @@ export function requireCaseFilePreviewTarget(databaseUrl: string, schema: string
   if (!["postgres:", "postgresql:"].includes(target.protocol)) throw mismatch("PROTOCOL");
   if (target.pathname !== "/postgres") throw mismatch("DATABASE");
 
-  const directHost = target.hostname === `db.${projectRef}.supabase.co`;
+  const directHost = target.hostname === \`db.\${projectRef}.supabase.co\`;
   const poolerHost = walshkenPoolerHost.test(target.hostname);
   if (!directHost && !poolerHost) throw mismatch("HOST");
 
   // The pooler login must still be the dedicated schema-scoped runtime role
   // for this exact Supabase project. No postgres/superuser login is accepted.
-  const expectedUser = poolerHost ? `${schema}_runtime.${projectRef}` : `${schema}_runtime`;
+  const expectedUser = poolerHost ? \`\${schema}_runtime.\${projectRef}\` : \`\${schema}_runtime\`;
   if (target.username !== expectedUser) throw mismatch("USER");
   if (directHost && target.port && target.port !== "5432") throw mismatch("PORT");
   if (poolerHost && !["5432", "6543"].includes(target.port)) throw mismatch("PORT");
