@@ -47,7 +47,7 @@ async function scopeFor(db:Db,actor:Actor,target:Actor){
  const explicit=!!await one(db,"SELECT viewer_id FROM staff_screen_share_access_grants WHERE org_id=? AND viewer_id=? AND employee_id=? AND active",org,actor.id,target.id);
  const fallback=actor.role==="admin"?Boolean(actor.department_id&&actor.department_id===target.department_id)||explicit:explicit&&target.manager_id===actor.id;
  if(!fallback||!staffFeatureAllowed(actor,"attendance","view"))return false;
- const permissions=permissionScope(actor.permissions??[],"people.read","e",{sql:"1=1",args:[]});
+ const permissions=permissionScope(actor.permissions??[],"people.read","e",{sql:"1=0",args:[]});
  return Boolean(await one(db,"SELECT e.id FROM employees e WHERE e.org_id=? AND e.id=? AND "+permissions.sql,org,target.id,...permissions.args));
 }
 async function canView(db:Db,ctx:ScreenContext,targetId:string){
@@ -101,7 +101,7 @@ async function snapshot(db:Db,ctx:ScreenContext,team=false){
 async function currentShare(db:Db,s:Daily){
  if(s.consent_version!==screenConsentVersion||s.decision!=="Allowed"||!["Allowed","Sharing"].includes(s.status)||!s.provider_room||!s.publisher_identity||!s.publisher_auth_session_id||!s.attendance_id||millis(s.expires_at)<=Date.now())return false;
  const employee=await person(db,s.employee_id);
- if(!employee||String(s.consent_date).slice(0,10)!==day(employee)&&!await one(db,"SELECT id FROM staff_screen_share_sessions WHERE id=? AND consent_date=?::date",s.id,day(employee)))return false;
+ if(!employee||String(s.consent_date).slice(0,10)!==day(employee))return false;
  const active=await work(db,s.employee_id);
  return active?.id===s.attendance_id&&Boolean(await one(db,"SELECT id FROM sessions WHERE id=? AND employee_id=? AND ended_at IS NULL AND expires_at>?",s.publisher_auth_session_id,s.employee_id,now()));
 }
