@@ -1,6 +1,6 @@
 import {AccessToken,TrackSource} from "livekit-server-sdk";
 import {liveKitSettings,roomClient,providerCall,isMissing} from "./livekit";
-import {all,audit,cookieValue,currentActor,digest,fail,id,needsStaffMfa,now,one,run,staffActorWithAccess,str,throttle,type Actor,type Db} from "./server";
+import {all,audit,cookieValue,currentActor,digest,fail,id,needsStaffMfa,now,one,run,scope,staffActorWithAccess,str,throttle,type Actor,type Db} from "./server";
 import {staffIdentityEnabled} from "./staff-identity-policy";
 import {staffFeatureAllowed} from "./workspace-features";
 import {permissionScope} from "./staff-permissions";
@@ -45,9 +45,9 @@ async function scopeFor(db:Db,actor:Actor,target:Actor){
  if(actor.role==="super_admin")return true;
  if(actor.role!=="admin"&&actor.role!=="manager")return false;
  const explicit=!!await one(db,"SELECT viewer_id FROM staff_screen_share_access_grants WHERE org_id=? AND viewer_id=? AND employee_id=? AND active",org,actor.id,target.id);
- const fallback=actor.role==="admin"?Boolean(actor.department_id&&actor.department_id===target.department_id)||explicit:explicit&&target.manager_id===actor.id;
- if(!fallback||!staffFeatureAllowed(actor,"attendance","view"))return false;
- const permissions=permissionScope(actor.permissions??[],"people.read","e",{sql:"1=0",args:[]});
+ const fallback=scope(actor,"e",false);
+ if(!staffFeatureAllowed(actor,"attendance","view"))return false;
+ const permissions=permissionScope(actor.permissions??[],"people.read","e",fallback);
  return Boolean(await one(db,"SELECT e.id FROM employees e WHERE e.org_id=? AND e.id=? AND "+permissions.sql,org,target.id,...permissions.args));
 }
 async function canView(db:Db,ctx:ScreenContext,targetId:string){
@@ -189,8 +189,10 @@ export async function screenSharingAction(db:Db,ctx:ScreenContext,action:string,
   const target=await person(db,employee);if(!target)return fail(404,"Employee unavailable.");
   return db.transaction(async tx=>{
    const row=await daily(tx,target,true);
-   if(!row||row.consent_version!==screenConsentVersion||row.decision!=="Denied"||row.provider_room||row.request_version!==0)return fail(409,"One optional follow-up request is available after a daily decline.");
-   if(Date.now()-millis(row.decision_at)<600000)return fail(429,"Allow at least ten minutes before an optional follow-up.");
+   if(!row||row.consent_version!==screenConsentVersion||row.decision!=="Denied"||row.provider_room)return fail(409,"A new request is available only after the employee declines and no sharing is active.");
+   const pending=await one(tx,"SELECT id FROM staff_screen_share_requests WHERE session_id=? AND status='Pending'",row.id);
+   if(pending)return fail(409,"A permission request is already pending.");
+   if(Date.now()-millis(row.decision_at)<60000)return fail(429,"Wait one minute before requesting permission again.");
    const rid=id();
    await run(tx,"UPDATE staff_screen_share_sessions SET request_version=1,updated_at=now() WHERE id=?",row.id);
    await run(tx,"INSERT INTO staff_screen_share_requests(id,org_id,session_id,employee_id,requested_by,request_version,status,reason) VALUES(?,?,?,?,?,1,'Pending',?)",rid,org,row.id,employee,a.id,reason);
