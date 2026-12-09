@@ -13,6 +13,7 @@ type Employee = {
   id: string; employee_no: string; name: string; email: string | null; login_username: string | null; role: string;
   title: string; department_id: string | null; status: string; employment_status: string; activated_at: string | null;
   has_credentials: boolean; has_live_invitation: boolean;
+  roster_id: string | null; roster_hold: string | null; roster_email_approved: boolean | null;
 };
 type Unit = { id: string; name: string; kind: string };
 type Reference = { relation: string; attribute: string; selectable: boolean };
@@ -154,7 +155,7 @@ function chooseUsername(mailbox: string, taken: Set<string>) {
   return username;
 }
 
-type Options = { dedicatedAdmin?: boolean; at?: Date };
+type Options = { dedicatedAdmin?: boolean; existingPreviewRoster?: boolean; at?: Date };
 
 export async function planEmployeeRoster(db: Db, source: unknown, options: Options = {}) {
   const { list, archive, rolesToPause, unitsToReview } = readRoster(source);
@@ -164,7 +165,9 @@ export async function planEmployeeRoster(db: Db, source: unknown, options: Optio
     all<Employee>(db,`SELECT e.id,e.employee_no,e.name,e.email,e.login_username,e.role,e.title,e.department_id,e.status,e.employment_status,e.activated_at,
       EXISTS (SELECT 1 FROM credentials c WHERE c.employee_id=e.id) AS has_credentials,
       EXISTS (SELECT 1 FROM invitations i WHERE i.employee_id=e.id AND i.expires_at>? AND i.consumed_at IS NULL) AS has_live_invitation
-      FROM employees e WHERE e.org_id=? ORDER BY e.id`,at,orgId),
+      ,r.employee_id AS roster_id,r.hold_reason AS roster_hold,r.email_approved AS roster_email_approved
+      FROM employees e LEFT JOIN staff_onboarding_roster r ON r.employee_id=e.id AND r.org_id=e.org_id
+      WHERE e.org_id=? ORDER BY e.id`,at,orgId),
     all<Unit>(db,"SELECT id,name,kind FROM units WHERE org_id=? ORDER BY id",orgId),
     all<{id:string;name:string;active:boolean;revision:number}>(db,"SELECT id,name,active,revision FROM staff_custom_roles WHERE org_id=? ORDER BY id",orgId),
   ]);
@@ -182,13 +185,30 @@ export async function planEmployeeRoster(db: Db, source: unknown, options: Optio
     return {name, existingId:match[0]?.id ?? null};
   });
   const departmentById = new Map(units.filter(unit=>unit.kind==="Department").map(unit=>[unit.id,unit.name]));
+  if (options.existingPreviewRoster) {
+    if (!options.dedicatedAdmin || list.length !== 42 || archive.length || rolesToPause.length || unitsToReview.length)
+      throw new Error("Existing Preview provisioning requires exactly 42 source rows, the dedicated administrator, and no cleanup edits.");
+    const imported = existing.filter(item=>item.roster_id);
+    if (imported.length !== 42 || imported.filter(item=>item.roster_hold).length !== 10 ||
+      imported.some(item=>item.roster_hold ? item.roster_email_approved !== false : item.roster_email_approved !== true))
+      throw new Error("The existing Preview roster or mailbox review counts differ from the approved 42/10 snapshot.");
+    if (existing.some(item=>!item.roster_id && item.login_username !== "super-admin"))
+      throw new Error("Finish reviewed Preview test-account cleanup before provisioning.");
+    for (const source of list) {
+      const current = fromEmail.get(source.email);
+      if (!current || !current.roster_id || !current.login_username || current.role!=="employee" || current.status!=="Active" || current.employment_status==="Ended" ||
+          current.name!==source.display_name || current.title!==(source.title ?? "") ||
+          (current.department_id ? departmentById.get(current.department_id) : null)!==source.department)
+        throw new Error("A source identity or organization assignment does not match the existing Preview roster.");
+    }
+  }
   const selected = list.map(row=>{
     const current = fromEmail.get(row.email) ?? null;
     const username = current?.login_username ?? (current?.email ?? chooseUsername(row.email,usernames));
-    const hold = row.hold ?? (current && current.role!=="employee" && !current.has_credentials && !current.activated_at
+    const hold = options.existingPreviewRoster ? current!.roster_hold : row.hold ?? (current && current.role!=="employee" && !current.has_credentials && !current.activated_at
       ? "Existing privileged sign-in requires individual owner review" : null);
     const blocked = current && (current.role !== "employee" || current.status !== "Active" || current.employment_status === "Ended");
-    const mayIssue = !hold && !blocked && !current?.has_credentials && !current?.activated_at && !current?.has_live_invitation;
+    const mayIssue = (!hold || options.existingPreviewRoster === true) && !blocked && !current?.has_credentials && !current?.activated_at && !current?.has_live_invitation;
     return {
       ...row, hold, current, username, mayIssue: Boolean(mayIssue),
       department: row.department ?? (current?.department_id ? departmentById.get(current.department_id) ?? null : null),
@@ -196,7 +216,7 @@ export async function planEmployeeRoster(db: Db, source: unknown, options: Optio
       activationStatus: current?.status === "Suspended" || current?.employment_status === "Ended" ? "Existing account inactive"
         : current?.activated_at || current?.has_credentials ? "Existing credentials retained"
           : current?.has_live_invitation ? "Existing activation invitation retained"
-            : hold ? "Mailbox review required" : blocked ? "Protected account retained" : "Activation code to be issued",
+            : blocked ? "Protected account retained" : mayIssue ? (hold ? "Password to be issued; mailbox review remains" : "Permanent password to be issued") : "Mailbox review required",
     };
   });
   const selectedIds = new Set(selected.map(row=>row.current?.id).filter(Boolean));
@@ -245,7 +265,7 @@ export async function planEmployeeRoster(db: Db, source: unknown, options: Optio
     throw new Error("The dedicated Super Admin username is already occupied by a different or inactive account.");
   }
   const approvalMaterial = {
-    orgId, rows: selected, departments, cleanup, cleanupRoles, complianceEvidence, dedicatedAdmin: options.dedicatedAdmin ? admin?.id ?? "create" : "omitted",
+    orgId, rows: selected, departments, cleanup, cleanupRoles, complianceEvidence, existingPreviewRoster: options.existingPreviewRoster === true, dedicatedAdmin: options.dedicatedAdmin ? admin?.id ?? "create" : "omitted",
   };
   return {
     fingerprint: digest(JSON.stringify(approvalMaterial)), selected, departments, cleanup, cleanupRoles, unitReview:complianceEvidence,
@@ -293,7 +313,7 @@ export async function applyEmployeeRoster(db: Db, source: unknown, fingerprint: 
       departmentIds.set(department.name,id);
     }
     const issuePermanentPassword = async (employeeId: string) => {
-      const initialPassword = randomBytes(24).toString("base64url");
+      const initialPassword = "Wk-" + randomBytes(24).toString("base64url");
       const hash = await passwordHash(initialPassword);
       const inserted = await run(tx,"INSERT INTO credentials(employee_id,password_hash,updated_at) VALUES(?,?,?) ON CONFLICT(employee_id) DO NOTHING",employeeId,hash,at);
       if (inserted.count !== 1) throw new Error("A credential appeared during roster provisioning. Refresh the import plan.");
@@ -312,14 +332,15 @@ export async function applyEmployeeRoster(db: Db, source: unknown, fingerprint: 
         await run(tx,"UPDATE employees SET name=?, title=?, department_id=? WHERE id=? AND org_id=?",row.display_name,row.designation ?? "",dept,target,orgId);
         await audit("Existing employee roster profile synchronized","employee",target);
       }
-      if (row.current?.role !== "super_admin" && row.current?.role !== "guest") {
+      if (!options.existingPreviewRoster && row.current?.role !== "super_admin" && row.current?.role !== "guest") {
         await run(tx,`INSERT INTO staff_onboarding_roster(employee_id,org_id,email_approved,approved_email,hold_reason) VALUES(?,?,?,?,?)
           ON CONFLICT(employee_id) DO UPDATE SET email_approved=EXCLUDED.email_approved,approved_email=EXCLUDED.approved_email,hold_reason=EXCLUDED.hold_reason
           WHERE staff_onboarding_roster.org_id=EXCLUDED.org_id`,target,orgId,!row.hold,row.hold?null:row.email,row.hold);
       }
       accounts.push({row:row.row,name:row.display_name,email:row.current?.email ?? row.email,username:row.username,
         department:row.department,designation:row.designation,role:row.role,hold:row.hold,activationStatus:row.activationStatus,
-        ...(row.mayIssue ? await issuePermanentPassword(target) : {})});
+        ...(row.mayIssue ? await issuePermanentPassword(target) : {}),
+        ...(row.mayIssue && row.hold ? {activationStatus:"Permanent password provisioned; mailbox review required"} : {})});
     }
     for (const candidate of plan.cleanup) {
       if (!candidate.eligible) continue;

@@ -128,8 +128,8 @@ export async function employeeOnboardingStatus(db: Db, actor: Actor) {
     const active = provisionable(row);
     const approved = approvedAddress(row);
     const stalled = row.delivery_state === "Sending" && dateMs(row.last_attempt_at) + leaseMs <= stamp;
-    const deliveryStatus = active && hasAccess(row) && !row.delivery_id ? "Existing access"
-      : !active || !approved ? "Held" : !belongsToAddress(row, approved)
+    const deliveryStatus = !active || !approved ? "Held"
+      : hasAccess(row) && !row.delivery_id ? "Existing access" : !belongsToAddress(row, approved)
       ? (row.delivery_id ? "Failed" : "Ready")
       : row.receipt_state ?? (stalled ? "Failed" : row.delivery_state) ?? "Ready";
     return {
@@ -142,7 +142,7 @@ export async function employeeOnboardingStatus(db: Db, actor: Actor) {
         ? "Official email is missing or invalid." : !approved ? row.hold_reason || "Review this official address before sending." : null,
       lastAttemptAt: row.last_attempt_at,
       lastError: stalled ? "Previous request was interrupted." : row.error_code,
-      canApprove: active && !hasAccess(row) && Boolean(officialAddress(row)) && !approved,
+      canApprove: active && Boolean(officialAddress(row)) && !approved,
       canResend: canResend(row, stamp),
     };
   });
@@ -181,7 +181,7 @@ export async function approveEmployeeOnboardingAddress(db: Db, actor: Actor, emp
   requireOnboardingAccess(actor);
   await db.transaction(async tx => {
     const row = await lockedRecipient(tx, actor.org_id, employeeId);
-    if (!row || !provisionable(row) || hasAccess(row)) return fail(404, "Pending imported employee unavailable.");
+    if (!row || !provisionable(row)) return fail(404, "Imported employee unavailable.");
     const address = officialAddress(row);
     if (!address || address !== reviewedEmail) return fail(409, "Review the employee’s current official work email before approving.");
     if (approvedAddress(row)) return;

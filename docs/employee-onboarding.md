@@ -6,9 +6,13 @@ Use the supplied roster file as a private input to `ops/import-employee-roster.m
 
 Review shared or generic mailboxes, repeated names or mailbox local parts, and external addresses before releasing invitations. The plan records held rows. An approved roster input may include `approved_email_rows` with the exact reviewed row numbers. A Super Admin can also approve an exact current address in the invitation dashboard.
 
-Use the private dry-run report to check the target, counts, proposed usernames, and matched accounts. Apply only the matching fingerprint. Keep input and credential reports outside the checkout. The credential report is created with private file permissions. A code can be used once within 48 hours to set a permanent password. The dedicated `super-admin` account uses the existing MFA enrollment gate.
+Use the private dry-run report to check the target, counts, proposed usernames, and matched accounts. Apply only the matching fingerprint. Keep input and credential reports outside the checkout. The credential report is created with private file permissions. For the administrator-distributed workflow, new eligible accounts receive unique permanent initial passwords using the existing scrypt implementation. A CSV report may be selected with an absolute .csv report path in apply mode; keep it on administrator-controlled encrypted storage. The dedicated `super-admin` account uses the existing MFA enrollment gate.
 
-Use `--target local` for a disposable dry run or `--target preview` for a hosted dry run and import. The hosted mode requires the isolated branch reference, `WALSHKEN_CLIENT_PREVIEW_SCHEMA=walshken_client_qa`, the protected `WALSHKEN_ONBOARDING_SUPABASE_TOKEN`, and a branch-scoped TLS `WALSHKEN_ONBOARDING_DATABASE_URL`. The CLI checks the branch's parent project, data isolation, and required migrations before opening the import.
+Use `--target local` for a disposable dry run or `--target preview` for a hosted dry run and import. The hosted mode requires `WALSHKEN_CLIENT_PREVIEW_PROJECT_REF=ssggjxyexwkshtcypsaq`, `WALSHKEN_CLIENT_PREVIEW_SCHEMA=walshken_client_qa`, and a restricted, TLS-verified `WALSHKEN_ONBOARDING_DATABASE_URL`. The CLI checks the exact host, login, schema, required migrations, and access outside the QA schema. Never substitute a production login.
+
+## Approved existing Preview roster only
+
+After verified backup, cleanup, and isolation checks, the authorized administrator can use `--existing-preview-roster --dedicated-admin` on both plan and apply. This mode requires the exact 42 existing imported profiles, ten retained mailbox-review records, and no other demo identities. It provisions missing passwords without changing the existing profile or mailbox review rows, without sending email, and without resetting existing credentials. It will refuse mismatched data or an unsafe target. Keep the generated file outside the repository and restrict access. The administrator must enroll their own authenticator; no automated MFA bypass or enrollment is used.
 
 ## Protect live staff and history
 

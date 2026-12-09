@@ -55,8 +55,15 @@ async function approvedPreviewDatabase() {
     await client.query('SET search_path TO "walshken_client_qa", pg_catalog');
     const {rows:[scope]} = await client.query(`SELECT current_schema() AS schema,current_user AS login_name,
       to_regclass('client_preview_migration_ledger') IS NOT NULL AS baseline,
-      to_regclass('staff_onboarding_roster') IS NOT NULL AS onboarding`);
-    if (scope.schema!==schema || scope.login_name!==`${schema}_runtime` || !scope.baseline || !scope.onboarding) {
+      to_regclass('staff_onboarding_roster') IS NOT NULL AS onboarding,
+      NOT has_schema_privilege(current_user,current_schema(),'CREATE') AND NOT EXISTS (
+        SELECT FROM pg_catalog.pg_roles r WHERE r.rolname=current_user AND (r.rolsuper OR r.rolbypassrls OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication)
+      ) AND NOT EXISTS (
+        SELECT FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+        WHERE n.nspname IN ('public','auth','storage','net','cron','vault','walshken_private','walshken_role_qa') AND c.relkind IN ('r','p','v','m','f')
+        AND (has_table_privilege(current_user,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE') OR has_any_column_privilege(current_user,c.oid,'SELECT,INSERT,UPDATE,REFERENCES'))
+      ) AS isolated`);
+    if (scope.schema!==schema || scope.login_name!==`${schema}_runtime` || !scope.baseline || !scope.onboarding || !scope.isolated) {
       throw new Error("Install and verify the restricted onboarding schema in the existing Walshken project first.");
     }
     const query = async (sql, values) => {
@@ -97,16 +104,18 @@ async function privateOutput(value) {
 
 async function main() {
   const {values,positionals} = parseArgs({allowPositionals:true,options:{
-    target:{type:"string"}, source:{type:"string"}, report:{type:"string"}, approve:{type:"string"}, "dedicated-admin":{type:"boolean"},
+    target:{type:"string"}, source:{type:"string"}, report:{type:"string"}, approve:{type:"string"}, "dedicated-admin":{type:"boolean"}, "existing-preview-roster":{type:"boolean"},
   }});
   const [mode] = positionals;
   if (positionals.length!==1 || !["plan","apply"].includes(mode) || !["local","preview"].includes(values.target)
     || !values.source || !values.report || (mode==="apply" && !values.approve)) {
-    throw new Error("Usage: node --import tsx ops/import-employee-roster.mjs plan|apply --target local|preview --source /private/roster.json --report /private/report.json [--approve reviewed-plan-fingerprint] [--dedicated-admin]");
+    throw new Error("Usage: node --import tsx ops/import-employee-roster.mjs plan|apply --target local|preview --source /private/roster.json --report /private/report.json [--approve reviewed-plan-fingerprint] [--dedicated-admin] [--existing-preview-roster]");
   }
   const reportPath = await privateOutput(values.report);
   const source = JSON.parse(await readFile(values.source,"utf8"));
   const local = values.target==="local";
+  if (values["existing-preview-roster"] && (local || !values["dedicated-admin"])) throw new Error("Existing roster provisioning is limited to the approved hosted Preview and dedicated administrator.");
+  if (mode === "plan" && /\.csv$/i.test(reportPath)) throw new Error("Use a JSON file for the reviewed dry-run plan.");
   if (!local && values["dedicated-admin"] && process.env.WALSHKEN_STAFF_IDENTITY_ENABLED!=="1") {
     throw new Error("Staff username identity needs to be enabled on the isolated preview before creating its dedicated Super Admin.");
   }
@@ -115,12 +124,17 @@ async function main() {
   const report = async (data) => {
     const out = await open(pending,"wx",0o600);
     try {
-      await out.writeFile(JSON.stringify({environment:local?"local disposable verification":"isolated preview",...data},null,2)+"\n");
+      if (mode === "apply" && /\.csv$/i.test(reportPath)) {
+        const cell = value => { const s=String(value ?? ""); return '"'+(/^[=+\-@\t\r]/.test(s)?"'"+s:s).replaceAll('"','""')+'"'; };
+        const headers=["Name","Work email","Username","Permanent initial password","Department","Designation","System role","Account status","Mailbox review warning"];
+        const lines=[headers.map(cell).join(","),...data.accounts.map(a=>[a.name,a.email,a.username,a.initialPassword,a.department,a.designation,a.role,a.activationStatus,a.hold].map(cell).join(","))];
+        await out.writeFile(lines.join("\r\n")+"\r\n");
+      } else await out.writeFile(JSON.stringify({environment:local?"local disposable verification":"isolated preview",...data},null,2)+"\n");
       await out.sync();
     } finally { await out.close(); }
   };
   try {
-    const options = {dedicatedAdmin:values["dedicated-admin"]};
+    const options = {dedicatedAdmin:values["dedicated-admin"],existingPreviewRoster:values["existing-preview-roster"]};
     let summary;
     if (mode==="plan") {
       const plan = await planEmployeeRoster(db,source,options);

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash, randomBytes } from "node:crypto";
+import { passwordMatches } from "../lib/walshken/passwords.ts";
 import { localRosterDatabase } from "../ops/import-employee-roster.mjs";
 import { applyEmployeeRoster, planEmployeeRoster } from "../lib/walshken/employee-roster-import.ts";
 import { login } from "../lib/walshken/auth.ts";
@@ -57,14 +57,14 @@ try {
   assert.equal((await db.prepare("SELECT active FROM staff_custom_roles WHERE id='unused-role'",[]).first()).active,false);
   assert.equal((await db.prepare("SELECT active FROM staff_custom_roles WHERE id='linked-role'",[]).first()).active,true);
   assert.ok(await db.prepare("SELECT id FROM units WHERE id='unused-unit'",[]).first());
-  assert.ok(!report.accounts.find(row=>row.row===3).activationCode);
+  assert.ok(!report.accounts.find(row=>row.row===3).initialPassword);
   for (const account of report.accounts.filter(row=>[2,null].includes(row.row))) {
-    const password = randomBytes(24).toString("base64url");
-    const persisted = await db.prepare(`SELECT i.code_hash FROM invitations i JOIN employees e ON e.id=i.employee_id
+    const password = account.initialPassword;
+    assert.ok(password && password.length >= 24);
+    const persisted = await db.prepare(`SELECT c.password_hash FROM credentials c JOIN employees e ON e.id=c.employee_id
       WHERE e.login_username=?`,[account.username]).first();
-    assert.equal(persisted.code_hash,createHash("sha256").update(account.activationCode).digest("hex"));
-    const incoming = new Request("https://walshken.example.test/api/workspace/session/activate");
-    assert.equal((await login(incoming,"activate",{identifier:account.username,password,code:account.activationCode})).status,200);
+    assert.ok(await passwordMatches(password,persisted.password_hash));
+    const incoming = new Request("https://walshken.example.test/api/workspace/session/login");
     const response = await login(incoming,"login",{identifier:account.username,password});
     assert.equal(response.status,200);
     const cookie = response.headers.get("set-cookie").split(";")[0].split("=")[1];
@@ -76,10 +76,47 @@ try {
   const repeat = await planEmployeeRoster(db,source,{dedicatedAdmin:true});
   let rerun;
   await applyEmployeeRoster(db,source,repeat.fingerprint,{dedicatedAdmin:true},async data=>{rerun=data;});
-  assert.ok(rerun.accounts.every(row=>!row.activationCode));
+  assert.ok(rerun.accounts.every(row=>!row.initialPassword));
   assert.equal((await db.prepare("SELECT COUNT(*)::int AS total FROM staff_onboarding_roster",[]).first()).total,4);
-  console.log("PASS roster matching, review holds, atomic credential issuance, stable repeat imports, protected cleanup, live staff activation routes and Super Admin MFA enforcement in an isolated database");
+  console.log("PASS roster matching, review holds, atomic permanent password issuance, stable repeat imports, protected cleanup, staff sign-in and Super Admin MFA enforcement in an isolated database");
 } finally {
   delete globalThis.walshkenLocal;
   await close();
 }
+
+const second = await localRosterDatabase();
+globalThis.walshkenLocal = Promise.resolve(second.driver);
+try {
+  const fixture = Array.from({length:42},(_,i)=>({row:i+2,display_name:"Fixture "+i,email:"fixture"+i+"@walshken.com",title:null,department:null}));
+  for (let i=0;i<fixture.length;i++) {
+    const r=fixture[i], identity="fixture-"+i;
+    await second.db.prepare("INSERT INTO employees(id,org_id,employee_no,name,email,login_username,role) VALUES(?,?,?,?,?,?,'employee')",[identity,"walshken","F-"+i,r.display_name,r.email,"fixture"+i]).run();
+    await second.db.prepare("INSERT INTO staff_onboarding_roster(employee_id,org_id,email_approved,approved_email,hold_reason) VALUES(?,?,?,?,?)",[identity,"walshken",i>=10,i>=10?r.email:null,i<10?"Mailbox review remains":null]).run();
+  }
+  const options={dedicatedAdmin:true,existingPreviewRoster:true};
+  const input={rows:fixture};
+  const plan=await planEmployeeRoster(second.db,input,options);
+  assert.equal(plan.selected.filter(r=>r.mayIssue).length,42);
+  assert.equal(plan.selected.filter(r=>r.hold).length,10);
+  let report;
+  const result=await applyEmployeeRoster(second.db,input,plan.fingerprint,options,async data=>{report=data;});
+  assert.equal(result.createdEmployees,0);
+  assert.equal(result.reusedEmployees,42);
+  assert.equal(report.accounts.length,43);
+  assert.equal(new Set(report.accounts.map(a=>a.initialPassword)).size,43);
+  assert.equal((await second.db.prepare("SELECT count(*)::int AS total FROM staff_onboarding_roster WHERE hold_reason IS NOT NULL AND NOT email_approved AND email_verified_at IS NULL",[]).first()).total,10);
+  assert.equal((await second.db.prepare("SELECT count(*)::int AS total FROM credentials",[]).first()).total,43);
+  for (const account of report.accounts) {
+    const request=new Request("https://walshken.example.test/api/workspace/session/login",{headers:{"x-vercel-forwarded-for":"fixture-"+account.username}});
+    const response=await login(request,"login",{identifier:account.username,password:account.initialPassword});
+    assert.equal(response.status,200);
+    const token=response.headers.get("set-cookie").split(";")[0].split("=")[1];
+    const actor=await actorFor(second.db,token);
+    assert.equal(actor.role,account.role);
+    if (account.role==="super_admin") assert.equal(needsStaffMfa(actor),true);
+    else assert.throws(()=>requireSuper(actor),/Super Admin access/);
+  }
+  const repeat=await planEmployeeRoster(second.db,input,options);
+  assert.equal(repeat.selected.filter(r=>r.mayIssue).length,0);
+  console.log("PASS existing 42-profile provisioning, 10 unchanged email holds, 43 distinct initial passwords, sign-in and MFA enrollment gate in disposable QA");
+} finally { delete globalThis.walshkenLocal; await second.close(); }
