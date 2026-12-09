@@ -41,7 +41,7 @@ type TargetPart = "CONFIG" | "URL" | "PROTOCOL" | "DATABASE" | "HOST" | "USER" |
 function mismatch(part: TargetPart) {
   return Object.assign(
     new Error("Case file Preview database target does not match the approved Walshken project and isolated schema."),
-    { code: "CASE_FILE_PREVIEW_" + part + "_MISMATCH" },
+    { code: "CASE_FILE_PREVIEW_TARGET_MISMATCH", targetPart: part },
   );
 }
 
