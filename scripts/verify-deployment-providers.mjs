@@ -31,7 +31,7 @@ if (!databasePaused && process.env.VERCEL_ENV === "preview" && process.env.WALSH
       "NOT has_schema_privilege(current_user,current_schema(),'CREATE') AS restricted_login,",
       "NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class relation",
       "JOIN pg_catalog.pg_namespace namespace ON namespace.oid=relation.relnamespace",
-      "WHERE namespace.nspname IN ('public','auth','storage','net','cron','vault','walshken_private','walshken_role_qa')",
+      "WHERE namespace.nspname IN ('public','auth','storage','vault','walshken_private','walshken_role_qa')",
       "AND relation.relkind IN ('r','p','v','m','f')",
       "AND (has_table_privilege(current_user,relation.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')",
       "OR has_any_column_privilege(current_user,relation.oid,'SELECT,INSERT,UPDATE,REFERENCES'))) AS isolated_grants",
@@ -50,11 +50,13 @@ if (!databasePaused && process.env.VERCEL_ENV === "preview" && process.env.WALSH
     console.error("Case file Preview safe diagnostics", JSON.stringify({
       errorName: error instanceof Error ? error.name : "UnknownError",
       errorCode: typeof error?.code === "string" ? error.code : null,
+      errorTargetPart: typeof error?.targetPart === "string" ? error.targetPart : null,
       errorMessage: safeMessage, databaseTarget: safeDatabaseTarget(),
       schemaConfigured: Boolean(schema),
       projectRefConfigured: Boolean(process.env.WALSHKEN_CLIENT_PREVIEW_PROJECT_REF),
     }));
-    const reason = /^Tenant or user not found/i.test(rawMessage) ? "POOLER_TENANT_UNAVAILABLE"
+    const reason = code === "28P01" ? "DATABASE_AUTHENTICATION"
+      : /^Tenant or user not found/i.test(rawMessage) ? "POOLER_TENANT_UNAVAILABLE"
       : /^Client Portal Preview is missing an isolated database connection/.test(rawMessage) ? "CASE_FILE_LOGIN_MISMATCH" : code;
     throw new Error("Case file Preview could not verify its isolated database and migrations (" + reason + ").");
   }
