@@ -37,6 +37,9 @@ export async function localRosterDatabase(extraMigrations = []) {
         starts_at text NOT NULL, ends_at text NOT NULL, state text NOT NULL DEFAULT 'Published',
         release_stage text NOT NULL DEFAULT 'preview', workflow_version integer NOT NULL DEFAULT 1
       );
+      ALTER TABLE shifts ADD COLUMN IF NOT EXISTS state text NOT NULL DEFAULT 'Published';
+      ALTER TABLE shifts ADD COLUMN IF NOT EXISTS release_stage text NOT NULL DEFAULT 'preview';
+      ALTER TABLE shifts ADD COLUMN IF NOT EXISTS workflow_version integer NOT NULL DEFAULT 1;
     `);
     await pg.exec("CREATE ROLE walshken_client_qa_runtime NOLOGIN; CREATE ROLE walshken_production_app NOLOGIN;");
     for (const migration of extraMigrations) {
