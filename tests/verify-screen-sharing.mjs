@@ -14,7 +14,7 @@ const people=[
 {id:"other",employee_no:"EMP-2",role:"employee",name:"Other",department_id:"d2",division_id:null,manager_id:"manager"}];
 const actor=p=>({id:p.id,org_id:"walshken",name:p.name,role:p.role,status:"Active",employment_status:"Active",employee_no:p.employee_no,department_id:p.department_id,division_id:p.division_id,manager_id:p.manager_id,mfa_enabled:1,time_zone:"UTC"});
 try{
- await q("INSERT INTO organizations(id,name) VALUES('walshken','Walshken')").run();
+ await q("INSERT INTO organizations(id,name) VALUES('walshken','Walshken') ON CONFLICT(id) DO NOTHING").run();
  await q("INSERT INTO units(id,org_id,kind,name) VALUES('d1','walshken','Department','One'),('d2','walshken','Department','Two')").run();
  for(const p of people)await q("INSERT INTO employees(id,org_id,employee_no,name,role,department_id,manager_id) VALUES(?,?,?,?,?,?,?)",p.id,"walshken",p.employee_no,p.name,p.role,p.department_id,p.manager_id).run();
  const allowed=await screenSharingAction(db,actor(people[3]),"consent",{decision:"Allowed"});
