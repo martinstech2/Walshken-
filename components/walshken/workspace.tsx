@@ -13,9 +13,10 @@ import { useStaffMessagePresence } from "./staff-message-stream";
 import "./staff-portal.css";
 
 export type Viewer = {id:string;name:string;role:Role;timeZone:string;employeeNo:string;customRoleName?:string;staffChatPresence?:boolean;instantCalls?:boolean};
-const links: readonly (readonly [string,string,string])[] = [...staffNav.flatMap<readonly [string,string,string]>((group)=>group.items),...adminNav];
+const links: readonly (readonly [string,string,string])[] = [...staffNav.flatMap<readonly [string,string,string]>((group)=>group.items),...adminNav,["screen-sharing","Screen sharing","monitor"]];
 const notes:Record<string,string>={
   calls:"Schedule private meetings and join authorized rooms.",
+  "screen-sharing":"Daily screen-sharing permission and authorized support sessions.",
   tasks:"Track priorities, progress and review.",
   projects:"See the workstreams you’re part of.",
   calendar:"See shifts, deadlines, meetings and approved leave together.",
