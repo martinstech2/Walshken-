@@ -1,25 +1,304 @@
 import {AccessToken,TrackSource} from "livekit-server-sdk";
-import {liveKitSettings,roomClient,providerCall} from "./livekit";
-import {all,audit,fail,id,now,notify,one,run,scope,type Actor,type Db} from "./server";
-import {needsStaffMfa} from "./server";
+import {liveKitSettings,roomClient,providerCall,isMissing} from "./livekit";
+import {all,audit,cookieValue,currentActor,digest,fail,id,needsStaffMfa,now,one,run,staffActorWithAccess,str,throttle,type Actor,type Db} from "./server";
+import {staffIdentityEnabled} from "./staff-identity-policy";
+import {staffFeatureAllowed} from "./workspace-features";
+import {permissionScope} from "./staff-permissions";
+import {passwordMatches} from "./passwords";
+import {verifyStaffMfa} from "./staff-mfa";
+
+export const screenConsentVersion="work-tab-sharing-v1";
+export const screenSharingEnabled=()=>process.env.WALSHKEN_SCREEN_SHARING_ENABLED==="1"&&staffIdentityEnabled();
 const org="walshken";
-const day=(a:Actor)=>new Intl.DateTimeFormat("en-CA",{timeZone:a.time_zone||"UTC",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
-const expiry=()=>new Date(Date.now()+12*60*60*1000).toISOString();
-async function it(db:Db,a:string){return Boolean(await one(db,"SELECT employee_id FROM staff_it_super_admin_members WHERE org_id=? AND employee_id=? AND role_key='IT_SUPER_ADMIN' AND active=true",org,a));}
-async function scopeOk(db:Db,a:Actor,target:string){if(a.role==="super_admin"||await it(db,a.id))return true;if(!["admin","manager"].includes(a.role))return false;const s=scope(a,"e",false);return Boolean(await one(db,"SELECT e.id FROM employees e WHERE e.org_id=? AND e.id=? AND e.status='Active' AND e.employment_status<>'Ended' AND "+s.sql,org,target,...s.args));}
-async function auth(a:Actor){if(a.org_id!==org||a.status!=="Active"||a.employment_status==="Ended"||needsStaffMfa(a))return fail(403,"Active staff access and required MFA are needed.");}
-async function event(db:Db,a:Actor,s:string,name:string){await run(db,"INSERT INTO staff_screen_share_audit(id,org_id,session_id,employee_id,actor_id,event) VALUES(?,?,?,?,?,?)",id(),org,s,a.id,a.id,name);await audit(db,a,name,"screen-share",s).run();}
-async function alert(db:Db,a:Actor,denied:boolean){const admins=await all<Actor>(db,"SELECT * FROM employees WHERE org_id=? AND status='Active' AND role IN ('admin','super_admin') AND id<>?",org,a.id);for(const p of admins)if(p.role==="super_admin"||await scopeOk(db,p,a.id))await notify(db,p.id,denied?"Screen-sharing permission declined":"Screen-sharing permission granted",a.name+(denied?" declined":" approved")+" today's Walshken screen-sharing permission.","/staff/screen-sharing").run();}
-export async function screenSharingAction(db:Db,a:Actor,action:string,d:Record<string,unknown>){
- if(process.env.WALSHKEN_SCREEN_SHARING_ENABLED!=="1")return fail(404,"Screen sharing is not enabled.");
- await auth(a);
- if(action==="status"){const own=await one<any>(db,"SELECT * FROM staff_screen_share_sessions WHERE org_id=? AND employee_id=? AND consent_date=?",org,a.id,day(a));const inbox=await all<any>(db,"SELECT r.*,e.name requester_name FROM staff_screen_share_requests r JOIN employees e ON e.id=r.requested_by WHERE r.org_id=? AND r.employee_id=? AND r.status='Pending' ORDER BY r.created_at DESC",org,a.id);let team:any[]=[];if(["admin","super_admin","manager"].includes(a.role)||await it(db,a.id)){const rows=await all<any>(db,"SELECT s.*,e.name employee_name,e.employee_no FROM staff_screen_share_sessions s JOIN employees e ON e.id=s.employee_id WHERE s.org_id=? AND s.consent_date=? AND s.expires_at>? ORDER BY e.name",org,day(a),now());for(const r of rows)if(r.employee_id!==a.id&&await scopeOk(db,a,r.employee_id))team.push(r);}return {own,inbox,team,canManage:["admin","super_admin","manager"].includes(a.role)||await it(db,a.id)};}
- if(action==="consent"){const decision=d.decision;if(!["Allowed","Denied"].includes(String(decision)))return fail(400,"Choose Yes or No.");return db.transaction(async tx=>{const old=await one<any>(tx,"SELECT * FROM staff_screen_share_sessions WHERE org_id=? AND employee_id=? AND consent_date=? FOR UPDATE",org,a.id,day(a));if(old&&old.status!=="Denied")return fail(409,"Today's permission decision is already recorded.");if(old)await run(tx,"UPDATE staff_screen_share_sessions SET decision=?,decision_at=?,status=?,request_version=request_version+1,expires_at=?,updated_at=? WHERE id=?",decision,now(),decision,expiry(),now(),old.id);else await run(tx,"INSERT INTO staff_screen_share_sessions(id,org_id,employee_id,consent_date,decision,decision_at,status,expires_at) VALUES(?,?,?,?,?,?,?,?)",id(),org,a.id,day(a),decision,now(),decision,expiry());const s=await one<any>(tx,"SELECT * FROM staff_screen_share_sessions WHERE org_id=? AND employee_id=? AND consent_date=?",org,a.id,day(a));await event(tx,a,s.id,"Employee screen-sharing permission "+String(decision).toLowerCase());if(decision==="Denied")await alert(tx,a,true);return {ok:true,status:decision,sessionId:s.id};});}
- if(action==="request-again"){const target=String(d.employee||""),reason=String(d.reason||"").trim();if(!["admin","super_admin","manager"].includes(a.role)&&!await it(db,a.id))return fail(403,"Administrator access required.");if(reason.length<10||reason.length>240||!await scopeOk(db,a,target))return fail(403,"Employee is outside your authorized scope.");return db.transaction(async tx=>{const s=await one<any>(tx,"SELECT * FROM staff_screen_share_sessions WHERE org_id=? AND employee_id=? AND consent_date=? AND expires_at>? FOR UPDATE",org,target,day(a),now());if(!s)return fail(404,"Today's permission record unavailable.");const version=Number(s.request_version)+1,rid=id();await run(tx,"UPDATE staff_screen_share_sessions SET status='Denied',request_version=?,updated_at=? WHERE id=?",version,now(),s.id);await run(tx,"INSERT INTO staff_screen_share_requests(id,org_id,session_id,employee_id,requested_by,request_version,status,reason,created_at) VALUES(?,?,?,?,?,?,'Pending',?,?)",rid,org,s.id,target,a.id,version,reason,now());await notify(tx,target,"Walshken authorization requested","A new screen-sharing permission request is waiting in Walshken.","/staff/screen-sharing").run();await event(tx,a,s.id,"Administrator requested renewed screen-sharing permission");return {ok:true,requestId:rid};});}
- if(action==="respond"){const decision=d.decision;if(!["Allowed","Denied"].includes(String(decision)))return fail(400,"Choose Yes or No.");const rid=String(d.requestId||"");return db.transaction(async tx=>{const r=await one<any>(tx,"SELECT * FROM staff_screen_share_requests WHERE id=? AND org_id=? AND employee_id=? AND status='Pending' FOR UPDATE",rid,org,a.id);if(!r)return fail(404,"Permission request unavailable.");await run(tx,"UPDATE staff_screen_share_requests SET status=?,responded_at=? WHERE id=?",decision,now(),rid);await run(tx,"UPDATE staff_screen_share_sessions SET decision=?,decision_at=?,status=?,updated_at=? WHERE id=? AND request_version=?",decision,now(),decision,now(),r.session_id,r.request_version);await event(tx,a,r.session_id,"Employee answered renewed screen-sharing permission");if(decision==="Denied")await alert(tx,a,true);return {ok:true,decision,sessionId:r.session_id};});}
- if(action==="start"){const sid=String(d.sessionId||""),s=await one<any>(db,"SELECT * FROM staff_screen_share_sessions WHERE id=? AND org_id=? AND employee_id=? AND decision='Allowed' AND status='Allowed' AND expires_at>?",sid,org,a.id,now());if(!s)return fail(403,"Current employee authorization required.");const settings=await liveKitSettings(db),room="wk-screen-"+s.id,c=roomClient(settings);await providerCall(()=>c.createRoom({name:room,emptyTimeout:60,departureTimeout:15,maxParticipants:32,metadata:JSON.stringify({session:s.id,purpose:"employee-approved-screen-sharing"})}));await run(db,"UPDATE staff_screen_share_sessions SET provider_room=?,status='Sharing',started_at=?,updated_at=? WHERE id=?",room,now(),now(),s.id);const token=new AccessToken(settings.apiKey,settings.apiSecret,{identity:a.id,name:a.name,ttl:Math.max(60,Math.min(43200,Math.floor((Date.parse(s.expires_at)-Date.now())/1000)))});token.addGrant({room,roomJoin:true,canPublish:true,canPublishSources:[TrackSource.SCREEN_SHARE],canSubscribe:true,canPublishData:false});await event(db,a,s.id,"Employee started approved LiveKit screen sharing");return {ok:true,token:await token.toJwt(),serverUrl:settings.url,room,sessionId:s.id,expiresAt:s.expires_at};}
- if(action==="join"){const sid=String(d.sessionId||""),s=await one<any>(db,"SELECT * FROM staff_screen_share_sessions WHERE id=? AND org_id=? AND status='Sharing' AND decision='Allowed' AND expires_at>?",sid,org,now());if(!s||s.employee_id===a.id||!await scopeOk(db,a,s.employee_id))return fail(403,"Active approved screen-sharing access is unavailable.");const settings=await liveKitSettings(db),token=new AccessToken(settings.apiKey,settings.apiSecret,{identity:a.id,name:a.name,ttl:1800});token.addGrant({room:s.provider_room,roomJoin:true,canPublish:false,canSubscribe:true,canPublishData:false});await event(db,a,s.id,"Authorized administrator joined employee screen");return {ok:true,token:await token.toJwt(),serverUrl:settings.url,room:s.provider_room};}
- if(action==="stop"){const sid=String(d.sessionId||""),s=await one<any>(db,"SELECT * FROM staff_screen_share_sessions WHERE id=? AND org_id=?",sid,org);if(!s||s.employee_id!==a.id&&!await scopeOk(db,a,s.employee_id))return fail(403,"Stop permission unavailable.");if(s.provider_room){const settings=await liveKitSettings(db);await providerCall(()=>roomClient(settings).deleteRoom(s.provider_room));}await run(db,"UPDATE staff_screen_share_sessions SET status='Stopped',ended_at=?,updated_at=? WHERE id=?",now(),now(),sid);await event(db,a,s.id,"Screen-sharing session stopped");return {ok:true};}
- return fail(400,"Unknown screen-sharing action.");
+const ownerNumber="WK-ADMIN-8D13CD95FE";
+const stage=()=>process.env.WALSHKEN_WORK_DATASET==="preview"?"preview":"production";
+const millis=(v:unknown)=>v instanceof Date?v.getTime():Date.parse(String(v));
+const day=(a:Pick<Actor,"time_zone">)=>new Intl.DateTimeFormat("en-CA",{timeZone:a.time_zone||"UTC",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
+const at=(ms:number)=>new Date(ms).toISOString();
+type AuthSession={id:string;expires_at:string;mfa_verified_at:string|null};
+export type ScreenContext={actor:Actor;auth:AuthSession};
+type Daily={id:string;org_id:string;employee_id:string;consent_date:string;decision:"Allowed"|"Denied";status:string;request_version:number;decision_at:string;expires_at:string;provider_room:string|null;publisher_identity:string|null;publisher_auth_session_id:string|null;attendance_id:string|null;consent_version:string|null;heartbeat_at:string|null};
+type Person=Actor & {mfa_enabled:number};
+type Work={id:string;starts_at:string;shift_end:string|null};
+type ViewLease={id:string;session_id:string;actor_id:string;auth_session_id:string;provider_identity:string;lease_expires_at:string;ended_at:string|null};
+const enabled=()=>{if(!screenSharingEnabled())return fail(404,"Work-tab sharing is unavailable.");};
+const entitled=(ctx:ScreenContext)=>!!ctx.auth.mfa_verified_at&&!!ctx.actor.mfa_enabled&&["admin","super_admin","manager"].includes(ctx.actor.role);
+const isOwner=(ctx:ScreenContext)=>entitled(ctx)&&ctx.actor.role==="super_admin"&&ctx.actor.employee_no===ownerNumber;
+export async function screenContext(db:Db,request:Request):Promise<ScreenContext>{
+ enabled();
+ const actor=await currentActor(db,request);
+ if(!actor||actor.org_id!==org||actor.role==="guest"||needsStaffMfa(actor))return fail(403,"An active staff session is required.");
+ if(!staffFeatureAllowed(actor,"attendance","view"))return fail(403,"Work-tab sharing is outside your authorized workspace.");
+ const auth=await one<AuthSession>(db,"SELECT id,expires_at,mfa_verified_at FROM sessions WHERE id=? AND employee_id=? AND ended_at IS NULL AND expires_at>?",await digest(cookieValue(request.headers.get("cookie"))),actor.id,now());
+ if(!auth)return fail(401,"Your staff session ended.");
+ return {actor,auth};
 }
-export async function endScreenShareForEmployee(db:Db,a:Actor){const s=await one<any>(db,"SELECT * FROM staff_screen_share_sessions WHERE org_id=? AND employee_id=? AND status='Sharing' AND expires_at>? ORDER BY created_at DESC LIMIT 1",org,a.id,now());if(!s)return;if(s.provider_room){try{const settings=await liveKitSettings(db);await providerCall(()=>roomClient(settings).deleteRoom(s.provider_room));}catch{}}await run(db,"UPDATE staff_screen_share_sessions SET status='Stopped',ended_at=?,updated_at=? WHERE id=?",now(),now(),s.id);await event(db,a,s.id,"Employee screen sharing ended with shift or logout");}
+async function member(db:Db,ctx:ScreenContext){
+ if(!entitled(ctx)||ctx.actor.role!=="super_admin"||process.env.WALSHKEN_IT_SUPER_ADMIN_ENABLED!=="1")return false;
+ return Boolean(await one(db,"SELECT employee_id FROM staff_it_super_admin_members WHERE org_id=? AND employee_id=? AND role_key='IT_SUPER_ADMIN' AND active",org,ctx.actor.id));
+}
+async function person(db:Db,id:string){
+ return one<Person>(db,"SELECT e.*,CASE WHEN EXISTS(SELECT 1 FROM staff_mfa m WHERE m.employee_id=e.id AND m.confirmed_at IS NOT NULL) THEN 1 ELSE 0 END AS mfa_enabled FROM employees e WHERE e.org_id=? AND e.id=? AND e.status='Active' AND e.employment_status<>'Ended' AND e.role<>'guest'",org,id);
+}
+async function scopeFor(db:Db,actor:Actor,target:Actor){
+ if(actor.id===target.id||actor.org_id!==org||target.org_id!==org)return false;
+ if(actor.role==="super_admin")return true;
+ if(actor.role!=="admin"&&actor.role!=="manager")return false;
+ const explicit=!!await one(db,"SELECT viewer_id FROM staff_screen_share_access_grants WHERE org_id=? AND viewer_id=? AND employee_id=? AND active",org,actor.id,target.id);
+ const fallback=actor.role==="admin"?Boolean(actor.department_id&&actor.department_id===target.department_id)||explicit:explicit&&target.manager_id===actor.id;
+ if(!fallback||!staffFeatureAllowed(actor,"attendance","view"))return false;
+ const permissions=permissionScope(actor.permissions??[],"people.read","e",{sql:"1=1",args:[]});
+ return Boolean(await one(db,"SELECT e.id FROM employees e WHERE e.org_id=? AND e.id=? AND "+permissions.sql,org,target.id,...permissions.args));
+}
+async function canView(db:Db,ctx:ScreenContext,targetId:string){
+ if(!entitled(ctx))return false;
+ const target=await person(db,targetId);
+ return target?scopeFor(db,ctx.actor,target):false;
+}
+async function work(db:Db,employee:string):Promise<Work|null>{
+ return one<Work>(db,"SELECT a.id,a.starts_at,s.ends_at AS shift_end FROM attendance a LEFT JOIN shifts s ON s.id=a.shift_id AND s.org_id=a.org_id WHERE a.org_id=? AND a.employee_id=? AND a.release_stage=? AND a.workflow_version=1 AND a.ends_at IS NULL AND (s.id IS NULL OR (s.state='Published' AND s.ends_at>?)) AND NOT EXISTS(SELECT 1 FROM breaks b WHERE b.attendance_id=a.id AND b.ends_at IS NULL AND b.voided_at IS NULL) ORDER BY a.starts_at DESC LIMIT 1",org,employee,stage(),now());
+}
+async function daily(db:Db,a:Actor,lock=false){
+ return one<Daily>(db,"SELECT * FROM staff_screen_share_sessions WHERE org_id=? AND employee_id=? AND consent_date=?::date"+(lock?" FOR UPDATE":""),org,a.id,day(a));
+}
+async function log(db:Db,a:Actor,subject:string,sid:string|null,event:string,detail:Record<string,unknown>={}){
+ await run(db,"INSERT INTO staff_screen_share_audit(id,org_id,session_id,employee_id,actor_id,event,detail) VALUES(?,?,?,?,?,?,?::jsonb)",id(),org,sid,subject,a.id,event,JSON.stringify(detail));
+ await audit(db,a,event,"screen-share",sid).run();
+}
+async function alert(db:Db,recipient:string,subject:string,sid:string,title:string,body:string){
+ // Monitoring notices deliberately do not enter the email/push outbox.
+ await run(db,"INSERT INTO staff_screen_share_alerts(id,org_id,session_id,employee_id,recipient_id,title,body) VALUES(?,?,?,?,?,?,?)",id(),org,sid,subject,recipient,title,body);
+}
+async function denial(db:Db,a:Actor,sid:string){
+ const admins=await all<Person>(db,"SELECT e.*,CASE WHEN EXISTS(SELECT 1 FROM staff_mfa m WHERE m.employee_id=e.id AND m.confirmed_at IS NOT NULL) THEN 1 ELSE 0 END AS mfa_enabled FROM employees e WHERE e.org_id=? AND e.status='Active' AND e.employment_status<>'Ended' AND e.role IN('admin','super_admin') AND e.id<>?",org,a.id);
+ for(const p of admins){const effective=await staffActorWithAccess(db,p);if(await scopeFor(db,effective,a))await alert(db,p.id,a.id,sid,"Screen sharing declined",a.name+" declined voluntary work-tab sharing.");}
+}
+function publicDaily(s:Daily|null){
+ if(!s||s.consent_version!==screenConsentVersion)return null;
+ const expired=millis(s.expires_at)<=Date.now();
+ const live=s.status==="Sharing"&&!expired&&Boolean(s.heartbeat_at)&&Date.now()-millis(s.heartbeat_at)<25000;
+ return {id:s.id,decision:s.decision,status:expired&&s.status!=="Denied"?"Expired":s.status,live,decisionAt:s.decision_at,expiresAt:s.expires_at};
+}
+async function snapshot(db:Db,ctx:ScreenContext,team=false){
+ const a=ctx.actor,s=await daily(db,a),active=await work(db,a.id);
+ const pending=s&&s.consent_version===screenConsentVersion?await one<{id:string;reason:string}>(db,"SELECT id,reason FROM staff_screen_share_requests WHERE org_id=? AND employee_id=? AND session_id=? AND request_version=? AND status='Pending'",org,a.id,s.id,s.request_version):null;
+ const alerts=await all<{id:string;employee_id:string;title:string;body:string;created_at:string;read_at:string|null}>(db,"SELECT id,employee_id,title,body,created_at,read_at FROM staff_screen_share_alerts WHERE org_id=? AND recipient_id=? ORDER BY created_at DESC LIMIT 40",org,a.id);
+ const visibleAlerts=[];for(const n of alerts)if(n.employee_id===a.id||await canView(db,ctx,n.employee_id))visibleAlerts.push(n);
+ const people: {employeeId:string;name:string;employeeNo:string;session:ReturnType<typeof publicDaily>;signedIn:boolean;requestPending:boolean}[]=[];
+ if(team&&entitled(ctx)){
+  const rows=await all<Person>(db,"SELECT * FROM employees WHERE org_id=? AND id<>? AND status='Active' AND employment_status<>'Ended' AND role<>'guest' ORDER BY name,id",org,a.id);
+  for(const p of rows)if(await scopeFor(db,a,p)){
+   const row=await daily(db,p),signedIn=!!await one(db,"SELECT id FROM sessions WHERE employee_id=? AND ended_at IS NULL AND expires_at>? LIMIT 1",p.id,now());
+   const requestPending=Boolean(row&&await one(db,"SELECT id FROM staff_screen_share_requests WHERE session_id=? AND status='Pending' AND request_version=?",row.id,row.request_version));
+   people.push({employeeId:p.id,name:p.name,employeeNo:p.employee_no,session:publicDaily(row),signedIn,requestPending});
+  }
+ }
+ const owner=isOwner(ctx),it=await member(db,ctx);
+ let candidates:{id:string;name:string;employee_no:string;role:string;it_granted:boolean}[]=[];
+ if(team&&owner)candidates=await all(db,"SELECT e.id,e.name,e.employee_no,e.role,EXISTS(SELECT 1 FROM staff_it_super_admin_members m WHERE m.employee_id=e.id AND m.org_id=e.org_id AND m.active) AS it_granted FROM employees e WHERE e.org_id=? AND e.id<>? AND e.status='Active' AND e.employment_status<>'Ended' AND e.role IN('admin','super_admin','manager') ORDER BY e.name",org,a.id);
+ return {own:publicDaily(s),pending,workActive:Boolean(active),canManage:entitled(ctx),owner,it,team:people,alerts:visibleAlerts,candidates};
+}
+async function currentShare(db:Db,s:Daily){
+ if(s.consent_version!==screenConsentVersion||s.decision!=="Allowed"||!["Allowed","Sharing"].includes(s.status)||!s.provider_room||!s.publisher_identity||!s.publisher_auth_session_id||!s.attendance_id||millis(s.expires_at)<=Date.now())return false;
+ const employee=await person(db,s.employee_id);
+ if(!employee||String(s.consent_date).slice(0,10)!==day(employee)&&!await one(db,"SELECT id FROM staff_screen_share_sessions WHERE id=? AND consent_date=?::date",s.id,day(employee)))return false;
+ const active=await work(db,s.employee_id);
+ return active?.id===s.attendance_id&&Boolean(await one(db,"SELECT id FROM sessions WHERE id=? AND employee_id=? AND ended_at IS NULL AND expires_at>?",s.publisher_auth_session_id,s.employee_id,now()));
+}
+async function closeRoom(db:Db,actor:Actor,s:Daily,event:string){
+ await db.transaction(async tx=>{
+  await run(tx,"UPDATE staff_screen_share_sessions SET status='Stopped',ended_at=now(),updated_at=now(),heartbeat_at=NULL WHERE id=? AND org_id=? AND status IN('Allowed','Sharing')",s.id,org);
+  await run(tx,"UPDATE staff_screen_share_viewers SET ended_at=COALESCE(ended_at,now()) WHERE session_id=? AND org_id=?",s.id,org);
+  await log(tx,actor,s.employee_id,s.id,event);
+ });
+ if(s.provider_room){
+  const room=s.provider_room;
+  try{const settings=await liveKitSettings(db);await roomClient(settings).deleteRoom(room);}
+  catch(e){if(!isMissing(e))console.error("Walshken screen room cleanup pending");}
+ }
+}
+async function providerParticipants(db:Db,s:Daily){
+ if(!s.provider_room)return fail(409,"No active shared work tab.");
+ const settings=await liveKitSettings(db),client=roomClient(settings),room=s.provider_room;
+ const participants=await providerCall(()=>client.listParticipants(room));
+ return {settings,client,room,participants,live:participants.some(p=>p.identity===s.publisher_identity&&p.tracks.some(t=>t.source===TrackSource.SCREEN_SHARE&&!t.muted))};
+}
+async function endViewer(db:Db,actor:Actor,lease:ViewLease,s:Daily,reason:string){
+ await db.transaction(async tx=>{
+  const changed=await run(tx,"UPDATE staff_screen_share_viewers SET ended_at=now() WHERE id=? AND ended_at IS NULL",lease.id);
+  if(changed.count)await log(tx,actor,s.employee_id,s.id,reason);
+ });
+ if(s.provider_room){try{const settings=await liveKitSettings(db);await roomClient(settings).removeParticipant(s.provider_room,lease.provider_identity);}catch(e){if(!isMissing(e))console.error("Walshken screen viewer disconnect pending");}}
+}
+async function token(db:Db,room:string,identity:string,name:string,publish:boolean){
+ const settings=await liveKitSettings(db);
+ const access=new AccessToken(settings.apiKey,settings.apiSecret,{identity,name,ttl:45});
+ access.addGrant({room,roomJoin:true,canPublish:publish,canPublishSources:publish?[TrackSource.SCREEN_SHARE]:[],canSubscribe:!publish,canPublishData:false,canUpdateOwnMetadata:false});
+ return {token:await access.toJwt(),serverUrl:settings.url};
+}
+async function changeGrant(db:Db,ctx:ScreenContext,data:Record<string,unknown>){
+ if(!isOwner(ctx))return fail(403,"Only the designated Owner can assign monitoring entitlements.");
+ const a=ctx.actor,target=str(data.viewer,"administrator",80),kind=str(data.kind,"grant type",16),active=data.active;
+ if(target===a.id||!["it","scoped"].includes(kind)||typeof active!=="boolean"||data.confirmed!==true)return fail(400,"Confirm the separate administrator and grant action.");
+ const reason=str(data.reason,"authorization reason",240),password=str(data.password,"Owner password",160),code=str(data.code,"authenticator code",6);
+ if(reason.length<12||!/^\d{6}$/.test(code))return fail(400,"Record the authorization reason and fresh authenticator code.");
+ await throttle(db,"screen-grant:"+a.id,5,300000);
+ return db.transaction(async tx=>{
+  await one(tx,"SELECT id FROM organizations WHERE id=? FOR UPDATE",org);
+  const current=await one<{password_hash:string}>(tx,"SELECT c.password_hash FROM employees e JOIN credentials c ON c.employee_id=e.id WHERE e.id=? AND e.org_id=? AND e.employee_no=? AND e.role='super_admin' AND e.status='Active' FOR UPDATE OF e,c",a.id,org,ownerNumber);
+  if(!current||!await passwordMatches(password,current.password_hash))return fail(401,"Owner reauthentication failed.");
+  await verifyStaffMfa(tx,a.id,code,true);
+  const recipient=await person(tx,target);
+  if(!recipient||!recipient.mfa_enabled)return fail(409,"The receiving administrator must be active and enrolled in MFA.");
+  if(kind==="it"){
+   if(recipient.role!=="super_admin")return fail(409,"Use a separately appointed Super Admin with MFA.");
+   await run(tx,"INSERT INTO staff_it_super_admin_members(employee_id,org_id,role_key,active,changed_by,changed_at) VALUES(?,?,'IT_SUPER_ADMIN',?,?,now()) ON CONFLICT(employee_id) DO UPDATE SET active=EXCLUDED.active,changed_by=EXCLUDED.changed_by,changed_at=now()",target,org,active,a.id);
+   await log(tx,a,target,null,active?"IT_SUPER_ADMIN granted":"IT_SUPER_ADMIN revoked",{reason});
+  }else{
+   const employee=str(data.employee,"employee",80),subject=await person(tx,employee);
+   if(!subject||employee===target||!["admin","manager"].includes(recipient.role)||recipient.role==="manager"&&subject.manager_id!==target)return fail(400,"Select an eligible administrator and assigned employee.");
+   await run(tx,"INSERT INTO staff_screen_share_access_grants(org_id,viewer_id,employee_id,active,changed_by) VALUES(?,?,?,?,?) ON CONFLICT(org_id,viewer_id,employee_id) DO UPDATE SET active=EXCLUDED.active,changed_by=EXCLUDED.changed_by,changed_at=now()",org,target,employee,active,a.id);
+   await log(tx,a,employee,null,active?"Scoped screen access granted":"Scoped screen access revoked",{viewer:target,reason});
+  }
+  return {ok:true};
+ });
+}
+export async function screenSharingAction(db:Db,ctx:ScreenContext,action:string,data:Record<string,unknown>){
+ enabled();const a=ctx.actor;
+ if(action==="status"||action==="dashboard")return snapshot(db,ctx,action==="dashboard");
+ if(action==="grant")return changeGrant(db,ctx,data);
+ if(action==="consent"){
+  const decision=data.decision;if(decision!=="Allowed"&&decision!=="Denied")return fail(400,"Choose Yes or No.");
+  if(data.consentVersion!==screenConsentVersion)return fail(409,"Read the current work-tab sharing notice first.");
+  return db.transaction(async tx=>{
+   await one(tx,"SELECT id FROM organizations WHERE id=? FOR UPDATE",org);
+   const old=await daily(tx,a,true);
+   if(old?.consent_version===screenConsentVersion)return fail(409,"Today's decision is already saved.");
+   if(old?.provider_room)return fail(409,"Stop the earlier share before reviewing this notice.");
+   const sid=old?.id??id(),expiry=at(Math.min(Date.now()+12*3600000,millis(ctx.auth.expires_at)));
+   if(old)await run(tx,"UPDATE staff_screen_share_sessions SET decision=?,status=?,decision_at=now(),consent_version=?,consent_auth_session_id=?,expires_at=?,updated_at=now() WHERE id=?",decision,decision,screenConsentVersion,ctx.auth.id,expiry,sid);
+   else await run(tx,"INSERT INTO staff_screen_share_sessions(id,org_id,employee_id,consent_date,decision,status,decision_at,expires_at,consent_version,consent_auth_session_id) VALUES(?,?,?,?::date,?,?,now(),?,?,?)",sid,org,a.id,day(a),decision,decision,expiry,screenConsentVersion,ctx.auth.id);
+   await log(tx,a,a.id,sid,"Employee chose "+decision,{notice:screenConsentVersion});
+   if(decision==="Denied")await denial(tx,a,sid);
+   return {ok:true,sessionId:sid,decision};
+  });
+ }
+ if(action==="request-again"){
+  const employee=str(data.employee,"employee",80),reason=str(data.reason,"support purpose",240);
+  if(reason.length<12||!await canView(db,ctx,employee))return fail(403,"An authorized employee and support reason are required.");
+  const target=await person(db,employee);if(!target)return fail(404,"Employee unavailable.");
+  return db.transaction(async tx=>{
+   const row=await daily(tx,target,true);
+   if(!row||row.consent_version!==screenConsentVersion||row.decision!=="Denied"||row.provider_room||row.request_version!==0)return fail(409,"One optional follow-up request is available after a daily decline.");
+   if(Date.now()-millis(row.decision_at)<600000)return fail(429,"Allow at least ten minutes before an optional follow-up.");
+   const rid=id();
+   await run(tx,"UPDATE staff_screen_share_sessions SET request_version=1,updated_at=now() WHERE id=?",row.id);
+   await run(tx,"INSERT INTO staff_screen_share_requests(id,org_id,session_id,employee_id,requested_by,request_version,status,reason) VALUES(?,?,?,?,?,1,'Pending',?)",rid,org,row.id,employee,a.id,reason);
+   await alert(tx,employee,employee,row.id,"Optional work-tab sharing request","An authorized administrator requested support sharing. You may decline.");
+   await log(tx,a,employee,row.id,"Optional sharing follow-up requested",{requestId:rid});
+   return {ok:true};
+  });
+ }
+ if(action==="respond"){
+  const decision=data.decision,rid=str(data.requestId,"request",80);
+  if((decision!=="Allowed"&&decision!=="Denied")||data.consentVersion!==screenConsentVersion)return fail(400,"Read the notice and choose Yes or No.");
+  return db.transaction(async tx=>{
+   const row=await daily(tx,a,true);
+   if(!row||row.consent_version!==screenConsentVersion||row.provider_room)return fail(409,"The request is no longer available.");
+   const request=await one<{id:string}>(tx,"SELECT id FROM staff_screen_share_requests WHERE id=? AND org_id=? AND employee_id=? AND session_id=? AND request_version=? AND status='Pending' FOR UPDATE",rid,org,a.id,row.id,row.request_version);
+   if(!request)return fail(404,"The request is no longer available.");
+   await run(tx,"UPDATE staff_screen_share_requests SET status=?,responded_at=now() WHERE id=?",decision==="Allowed"?"Accepted":"Denied",rid);
+   await run(tx,"UPDATE staff_screen_share_sessions SET decision=?,status=?,decision_at=now(),consent_auth_session_id=?,expires_at=?,updated_at=now() WHERE id=?",decision,decision,ctx.auth.id,at(Math.min(Date.now()+12*3600000,millis(ctx.auth.expires_at))),row.id);
+   await log(tx,a,a.id,row.id,"Employee answered optional sharing request",{decision,requestId:rid});
+   if(decision==="Denied")await denial(tx,a,row.id);
+   return {ok:true,decision,sessionId:row.id};
+  });
+ }
+ if(action==="start"){
+  const sid=str(data.sessionId,"session",80);
+  return db.transaction(async tx=>{
+   const row=await daily(tx,a,true),active=await work(tx,a.id);
+   if(!row||row.id!==sid||row.consent_version!==screenConsentVersion||row.decision!=="Allowed"||row.consent_auth_session_id!==ctx.auth.id||row.provider_room||!active||millis(row.expires_at)<=Date.now())return fail(409,"An approved current shift and explicit browser sharing are required.");
+   const until=Math.min(millis(row.expires_at),millis(ctx.auth.expires_at),millis(active.starts_at)+12*3600000,active.shift_end?millis(active.shift_end):Infinity);
+   if(!Number.isFinite(until)||until<=Date.now())return fail(409,"The shift has ended.");
+   const room="wk-screen-"+(process.env.VERCEL_ENV==="preview"?"preview-":"")+id(),identity="publisher-"+id();
+   const settings=await liveKitSettings(tx);
+   await providerCall(()=>roomClient(settings).createRoom({name:room,emptyTimeout:60,departureTimeout:15,maxParticipants:8}));
+   await run(tx,"UPDATE staff_screen_share_sessions SET provider_room=?,publisher_identity=?,publisher_auth_session_id=?,attendance_id=?,expires_at=?,status='Allowed',started_at=NULL,ended_at=NULL,heartbeat_at=NULL,updated_at=now() WHERE id=?",room,identity,ctx.auth.id,active.id,at(until),row.id);
+   await log(tx,a,a.id,row.id,"Work-tab publisher authorized");
+   return {ok:true,...await token(tx,room,identity,a.name,true),sessionId:row.id,expiresAt:at(until)};
+  });
+ }
+ if(action==="publisher-heartbeat"){
+  const sid=str(data.sessionId,"session",80);
+  const row=await one<Daily>(db,"SELECT * FROM staff_screen_share_sessions WHERE id=? AND org_id=? AND employee_id=? AND publisher_auth_session_id=?",sid,org,a.id,ctx.auth.id);
+  if(!row)return fail(403,"Share unavailable.");
+  if(!await currentShare(db,row)){if(row.status!=="Stopped")await closeRoom(db,a,row,"Share ended at shift or session boundary");return fail(409,"Sharing has ended.");}
+  const remote=await providerParticipants(db,row);
+  if(!remote.live){if(row.status==="Sharing"){await closeRoom(db,a,row,"Publisher track ended");return fail(409,"The shared work tab is no longer live.");}return {live:false,viewers:[]};}
+  const leases=await all<ViewLease>(db,"SELECT * FROM staff_screen_share_viewers WHERE org_id=? AND session_id=? AND ended_at IS NULL",org,sid);
+  const visible:string[]=[];
+  for(const v of leases){
+   const p=remote.participants.find(x=>x.identity===v.provider_identity);
+   if(millis(v.lease_expires_at)<=Date.now()){await endViewer(db,a,v,row,"Viewer lease expired");continue;}
+   if(p)visible.push(p.name||"Authorized administrator");
+  }
+  const update=await run(db,"UPDATE staff_screen_share_sessions SET status='Sharing',started_at=COALESCE(started_at,now()),heartbeat_at=now(),updated_at=now() WHERE id=? AND status IN('Allowed','Sharing') AND publisher_auth_session_id=?",sid,ctx.auth.id);
+  if(!update.count)return fail(409,"Sharing has ended.");
+  return {live:true,viewers:visible};
+ }
+ if(action==="join"){
+  const sid=str(data.sessionId,"session",80);
+  const row=await one<Daily>(db,"SELECT * FROM staff_screen_share_sessions WHERE id=? AND org_id=? AND status='Sharing' AND heartbeat_at>now()-interval '25 seconds'",sid,org);
+  if(!row||!await canView(db,ctx,row.employee_id)||!await currentShare(db,row))return fail(403,"No authorized active share is available.");
+  const remote=await providerParticipants(db,row);if(!remote.live)return fail(409,"The employee is not currently sharing.");
+  const viewerId=id(),identity="viewer-"+viewerId;
+  await db.transaction(async tx=>{
+   const locked=await one<Daily>(tx,"SELECT * FROM staff_screen_share_sessions WHERE id=? AND org_id=? AND status='Sharing' FOR UPDATE",sid,org);
+   if(!locked||locked.provider_room!==row.provider_room||!await canView(tx,ctx,row.employee_id))return fail(409,"Share or permission changed.");
+   await run(tx,"INSERT INTO staff_screen_share_viewers(id,org_id,session_id,actor_id,auth_session_id,provider_identity,lease_expires_at) VALUES(?,?,?,?,?,?,?)",viewerId,org,sid,a.id,ctx.auth.id,identity,at(Date.now()+45000));
+   await log(tx,a,row.employee_id,sid,"Authorized viewer token issued",{viewerId});
+  });
+  return {ok:true,...await token(db,remote.room,identity,a.name,false),viewerId,sessionId:sid};
+ }
+ if(action==="viewer-heartbeat"||action==="leave-viewer"){
+  const vid=str(data.viewerId,"viewer",80);
+  const v=await one<ViewLease>(db,"SELECT * FROM staff_screen_share_viewers WHERE id=? AND org_id=? AND actor_id=? AND auth_session_id=? AND ended_at IS NULL",vid,org,a.id,ctx.auth.id);
+  if(!v)return fail(403,"Viewer authorization ended.");
+  const row=await one<Daily>(db,"SELECT * FROM staff_screen_share_sessions WHERE id=? AND org_id=?",v.session_id,org);
+  if(!row)return fail(404,"Share unavailable.");
+  if(action==="leave-viewer"){await endViewer(db,a,v,row,"Viewer disconnected");return {ok:true};}
+  if(millis(v.lease_expires_at)<=Date.now()||row.status!=="Sharing"||!await canView(db,ctx,row.employee_id)||!await currentShare(db,row)){await endViewer(db,a,v,row,"Viewer authorization ended");return fail(403,"Viewer authorization ended.");}
+  const remote=await providerParticipants(db,row);
+  if(!remote.live){await endViewer(db,a,v,row,"Shared tab ended");return fail(409,"The employee stopped sharing.");}
+  const present=remote.participants.some(p=>p.identity===v.provider_identity);
+  if(present)await run(db,"UPDATE staff_screen_share_viewers SET lease_expires_at=? WHERE id=? AND ended_at IS NULL",at(Date.now()+30000),vid);
+  return {ok:true,connected:present};
+ }
+ if(action==="stop"){
+  const sid=str(data.sessionId,"session",80);
+  const row=await one<Daily>(db,"SELECT * FROM staff_screen_share_sessions WHERE id=? AND org_id=? AND employee_id=?",sid,org,a.id);
+  if(!row)return fail(404,"Your sharing session is unavailable.");
+  if(row.status!=="Stopped")await closeRoom(db,a,row,"Employee stopped sharing");
+  return {ok:true};
+ }
+ if(action==="ack-alert"){
+  await run(db,"UPDATE staff_screen_share_alerts SET read_at=now() WHERE id=? AND org_id=? AND recipient_id=?",str(data.id,"alert",80),org,a.id);return {ok:true};
+ }
+ if(action==="audit"){
+  const employee=str(data.employee,"employee",80);
+  if(!await canView(db,ctx,employee))return fail(403,"Audit scope unavailable.");
+  const rows=await all(db,"SELECT l.id,l.event,l.created_at,e.name actor_name,l.session_id FROM staff_screen_share_audit l JOIN employees e ON e.id=l.actor_id AND e.org_id=l.org_id WHERE l.org_id=? AND l.employee_id=? ORDER BY l.created_at DESC LIMIT 100",org,employee);
+  return {rows};
+ }
+ return fail(400,"Unknown work-tab sharing action.");
+}
+export async function endScreenShareForEmployee(db:Db,actor:Actor,reason:string,authSessionId?:string){
+ if(!screenSharingEnabled())return;
+ const rows=await all<Daily>(db,"SELECT * FROM staff_screen_share_sessions WHERE org_id=? AND employee_id=? AND provider_room IS NOT NULL AND status IN('Allowed','Sharing')"+(authSessionId?" AND publisher_auth_session_id=?":""),org,actor.id,...(authSessionId?[authSessionId]:[]));
+ for(const row of rows)await closeRoom(db,actor,row,reason);
+ if(authSessionId){
+  const viewers=await all<ViewLease>(db,"SELECT * FROM staff_screen_share_viewers WHERE org_id=? AND actor_id=? AND auth_session_id=? AND ended_at IS NULL",org,actor.id,authSessionId);
+  for(const v of viewers){const row=await one<Daily>(db,"SELECT * FROM staff_screen_share_sessions WHERE org_id=? AND id=?",org,v.session_id);if(row)await endViewer(db,actor,v,row,reason);}
+ }
+}
