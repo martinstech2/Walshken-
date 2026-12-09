@@ -158,9 +158,9 @@ export async function provisionReviewedRoster(request: Request, db: Db, actor: A
       const result=await login(signInRequest,"login",{identifier:account.username,password:account.password},tx);
       const token=cookieValue(result.headers.get("set-cookie"),sessionCookie);
       const signed=await actorFor(tx,token);
-      if(result.status!==200 || !token || signed?.id!==account.id || signed.role!==account.role ||
+      if(result.status!==200 || !token || !signed || signed.id!==account.id || signed.role!==account.role ||
         (account.role==="admin" && !needsStaffMfa(signed)) || (account.role==="employee" && needsStaffMfa(signed))) {
-        fail(409,"A real sign-in or access-policy check failed; no credentials were committed.");
+        return fail(409,"A real sign-in or access-policy check failed; no credentials were committed.");
       }
       const signOutHeaders=new Headers(headers);
       signOutHeaders.set("cookie",sessionCookie+"="+token);
