@@ -17,7 +17,7 @@ const day=(a:Pick<Actor,"time_zone">)=>new Intl.DateTimeFormat("en-CA",{timeZone
 const at=(ms:number)=>new Date(ms).toISOString();
 type AuthSession={id:string;expires_at:string;mfa_verified_at:string|null};
 export type ScreenContext={actor:Actor;auth:AuthSession};
-type Daily={id:string;org_id:string;employee_id:string;consent_date:string;decision:"Allowed"|"Denied";status:string;request_version:number;decision_at:string;expires_at:string;provider_room:string|null;publisher_identity:string|null;publisher_auth_session_id:string|null;attendance_id:string|null;consent_version:string|null;heartbeat_at:string|null};
+type Daily={id:string;org_id:string;employee_id:string;consent_date:string;decision:"Allowed"|"Denied";status:string;request_version:number;decision_at:string;expires_at:string;provider_room:string|null;publisher_identity:string|null;publisher_auth_session_id:string|null;attendance_id:string|null;consent_version:string|null;consent_auth_session_id:string|null;heartbeat_at:string|null};
 type Person=Actor & {mfa_enabled:number};
 type Work={id:string;starts_at:string;shift_end:string|null};
 type ViewLease={id:string;session_id:string;actor_id:string;auth_session_id:string;provider_identity:string;lease_expires_at:string;ended_at:string|null};
