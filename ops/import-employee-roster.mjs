@@ -28,6 +28,14 @@ export async function localRosterDatabase(extraMigrations = []) {
       "20261201110501_staff_username_identifier_required.sql","20261206090000_staff_employee_onboarding.sql"]) {
       await pg.exec(await readFile(resolve(repository,"supabase/migrations",file),"utf8"));
     }
+    await pg.exec(`
+      ALTER TABLE attendance ADD COLUMN IF NOT EXISTS shift_id text;
+      CREATE TABLE IF NOT EXISTS shifts (
+        id text PRIMARY KEY, org_id text NOT NULL, employee_id text NOT NULL,
+        starts_at text NOT NULL, ends_at text NOT NULL, state text NOT NULL DEFAULT 'Published',
+        release_stage text NOT NULL DEFAULT 'preview', workflow_version integer NOT NULL DEFAULT 1
+      );
+    `);
     await pg.exec("CREATE ROLE walshken_client_qa_runtime NOLOGIN; CREATE ROLE walshken_production_app NOLOGIN;");
     for (const migration of extraMigrations) {
       if (!migration.startsWith("ops/screen-sharing/")) throw new Error("Only monitoring fixture migrations are allowed.");
