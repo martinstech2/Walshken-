@@ -1,5 +1,5 @@
 import { previewDatabasePaused } from "../lib/walshken/preview-database.ts";
-import { requireCaseFilePreviewTarget } from "../lib/walshken/case-file-preview-target.ts";
+import { databaseUrlShape, normalizeDatabaseUrl, requireCaseFilePreviewTarget } from "../lib/walshken/case-file-preview-target.ts";
 
 const databasePaused = previewDatabasePaused();
 if (databasePaused) console.log("Building Preview with database and provider access paused.");
@@ -8,11 +8,11 @@ function safeDatabaseTarget() {
   const raw = process.env.DATABASE_URL;
   if (!raw) return { configured: false };
   try {
-    const url = new URL(raw);
+    const url = new URL(normalizeDatabaseUrl(raw));
     return { configured: true, protocol: url.protocol, hostname: url.hostname,
       port: url.port || "default", username: url.username, database: url.pathname,
       passwordPresent: Boolean(url.password) };
-  } catch { return { configured: true, parseable: false }; }
+  } catch { return { ...databaseUrlShape(raw), parseable: false }; }
 }
 
 if (!databasePaused && process.env.VERCEL_ENV === "preview" && process.env.WALSHKEN_CASE_FILE_ENABLED === "1") {
