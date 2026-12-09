@@ -106,7 +106,7 @@ export async function workspaceRoleAction(db:Db, actor:Actor, action:string, dat
     await one(tx,"SELECT id FROM organizations WHERE id=? FOR UPDATE",actor.org_id);
     if (action === "role-create" || action === "role-edit" || action === "role-duplicate") {
       const name = str(data.name,"role name",80);
-      if (name.length < 2 || Object.values(roleNames).some(label => label.toLowerCase() === name.toLowerCase()))
+      if (name.length < 2 || ["it super admin","it_super_admin"].includes(name.toLowerCase()) || Object.values(roleNames).some(label => label.toLowerCase() === name.toLowerCase()))
         return fail(400,"Choose a distinct role name of at least two characters.");
       const description = str(data.description,"role description",450,false);
       const existing = action === "role-create" ? null : await roleForUpdate(tx,actor.org_id,str(data.id,"role",80));

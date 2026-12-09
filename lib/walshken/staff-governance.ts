@@ -116,6 +116,10 @@ export async function governanceAction(db: Db, actor: Actor, action: string, dat
     if (action === "recover-mfa") await one(tx,"SELECT employee_id FROM credentials WHERE employee_id=? FOR UPDATE",target);
     const employee = await one<Actor>(tx,"SELECT * FROM employees WHERE org_id=? AND id=? AND status='Active' AND employment_status<>'Ended' AND role<>'guest' FOR UPDATE",actor.org_id,target);
     if (!employee) return fail(404,"Active employee unavailable.");
+    if (action === "recover-mfa") {
+      const {hasProtectedItGrant,designatedOwner}=await import("./it-super-admin");
+      if(await hasProtectedItGrant(tx,actor.org_id,target)&&!designatedOwner(actor))return fail(403,"Only the designated Owner can recover an IT Super Admin identity.");
+    }
     if (action === "appoint-super") {
       if (employee.role !== "admin") return fail(409,"Appoint a current Admin to the Super Admin role.");
       if (!await one(tx,"SELECT employee_id FROM staff_mfa WHERE employee_id=? AND confirmed_at IS NOT NULL",target)) return fail(409,"The receiving administrator must enroll in MFA first.");

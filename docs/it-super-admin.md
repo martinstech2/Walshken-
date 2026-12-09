@@ -1,0 +1,7 @@
+# IT Super Admin (initial implementation; release approval required)
+
+This is a separate, explicitly granted IT_SUPER_ADMIN system entitlement over an existing, MFA-enrolled super_admin base account. The existing Owner is the sole grant/revoke authority; each change requires their own current password and a fresh MFA code. No existing administrators inherit the grant. Revocation ends sessions and retains the base role. Other administrators cannot use the normal MFA recovery action against an active IT grant.
+
+The console exposes read-only account access diagnostics and scoped navigation/permission checks, not another person's authenticated session. It sends no employee popup, invitation, notification or presence update and does not require the subject to be online. Inspection and grants retain the real operator in standard security audit history. Business changes remain attributable and use the operator's normal authorized workspace. Record-level permissions, privacy, independent approvals and retention remain in force. Exact interactive impersonation, infrastructure error logs and covert content monitoring are not implemented.
+
+Keep the feature disabled pending release approval and an encrypted recovery backup. Review the additive SQL in ops/it-super-admin/install.sql; apply to one approved existing schema in a transaction with explicit search_path, verify RLS/runtime grants, then set WALSHKEN_IT_SUPER_ADMIN_ENABLED=1 only in that environment. Preview must also pass its preexisting isolation checks. No account is automatically elevated.

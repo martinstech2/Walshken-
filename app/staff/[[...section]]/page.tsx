@@ -8,6 +8,7 @@ import { previewDatabasePaused } from "@/lib/walshken/preview-database";
 import { actorFor, cookieValue, needsStaffMfa, one } from "@/lib/walshken/server";
 import { adminNav, staffNav } from "@/lib/walshken/catalog";
 import { canOpen } from "@/lib/walshken/views";
+import { itAccess } from "@/lib/walshken/it-super-admin";
 import { staffIdentityEnabled } from "@/lib/walshken/staff-identity-policy";
 
 export const dynamic = "force-dynamic";
@@ -47,7 +48,8 @@ export default async function Staff({ params }: { params: Promise<{ section?: st
   if(enrollmentRequired && section!=="profile") redirect("/staff/profile");
   if(!canOpen(actor,section)) redirect("/staff");
   const allowed = enrollmentRequired ? ["profile"] : valid.filter((item)=>canOpen(actor,item));
+  const support = enrollmentRequired ? null : await itAccess(db,actor);
   return <Workspace section={section} allowed={allowed} actor={{
-    id:actor.id,name:actor.name,role:actor.role,timeZone:actor.time_zone,employeeNo:actor.employee_no,customRoleName:actor.customRoleName,staffChatPresence:process.env.WALSHKEN_STAFF_CHAT_REALTIME_ENABLED==="1",instantCalls:process.env.WALSHKEN_STAFF_INSTANT_CALLS==="1",
+    id:actor.id,name:actor.name,role:actor.role,timeZone:actor.time_zone,employeeNo:actor.employee_no,customRoleName:support?.member?"IT Super Admin":actor.customRoleName,itSupport:Boolean(support),staffChatPresence:process.env.WALSHKEN_STAFF_CHAT_REALTIME_ENABLED==="1",instantCalls:process.env.WALSHKEN_STAFF_INSTANT_CALLS==="1",
   }}/>;
 }

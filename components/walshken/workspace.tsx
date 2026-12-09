@@ -12,7 +12,7 @@ import { StaffIncomingCalls } from "./staff-incoming-calls";
 import { useStaffMessagePresence } from "./staff-message-stream";
 import "./staff-portal.css";
 
-export type Viewer = {id:string;name:string;role:Role;timeZone:string;employeeNo:string;customRoleName?:string;staffChatPresence?:boolean;instantCalls?:boolean};
+export type Viewer = {id:string;name:string;role:Role;timeZone:string;employeeNo:string;customRoleName?:string;itSupport?:boolean;staffChatPresence?:boolean;instantCalls?:boolean};
 const links: readonly (readonly [string,string,string])[] = [...staffNav.flatMap<readonly [string,string,string]>((group)=>group.items),...adminNav];
 const notes:Record<string,string>={
   calls:"Schedule private meetings and join authorized rooms.",
@@ -129,6 +129,7 @@ export function Workspace({section,allowed,actor}:{section:string;allowed:readon
           return visible.length>0&&<div className="staff-nav-group" key={title}><div className="nav-label">{title}</div>{visible.map(([key,name,icon])=><a key={key} href={href(key)} aria-current={section===key?"page":undefined} className={section===key?"active":""}><Icon name={icon} size={17}/><span>{name}</span></a>)}</div>;
         })}
       </nav>
+      {actor.itSupport&&<a className="btn btn-outline btn-small" href="/staff/it-support"><Icon name="shield" size={16}/>IT Super Admin</a>}
       <div className="staff-account"><a href={href("profile")} className="staff-account-profile"><span className="avatar" aria-hidden="true">{initials(actor.name)}</span><span><strong>{actor.name}</strong><small>{actor.customRoleName??roleNames[actor.role]}</small></span></a>
         <button className="icon-button" aria-label={signingOut?"Signing out":"Sign out"} title="Sign out" type="button" disabled={signingOut} onClick={logout}><Icon name="logout" size={17}/></button></div>
     </aside>

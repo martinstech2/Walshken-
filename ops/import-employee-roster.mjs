@@ -8,7 +8,7 @@ import { applyEmployeeRoster, planEmployeeRoster } from "../lib/walshken/employe
 const repository = fileURLToPath(new URL("../",import.meta.url));
 const originalProject = "ssggjxyexwkshtcypsaq";
 
-export async function localRosterDatabase() {
+export async function localRosterDatabase(extraMigrations = []) {
   const {PGlite} = await import("@electric-sql/pglite");
   const pg = new PGlite();
   const adapter = connection => ({
@@ -28,6 +28,7 @@ export async function localRosterDatabase() {
       "20261201110501_staff_username_identifier_required.sql","20261206090000_staff_employee_onboarding.sql"]) {
       await pg.exec(await readFile(resolve(repository,"supabase/migrations",file),"utf8"));
     }
+    for(const file of extraMigrations) await pg.exec(await readFile(resolve(repository,file),"utf8"));
     await pg.exec("INSERT INTO organizations(id,name) VALUES('walshken','Walshken') ON CONFLICT DO NOTHING;");
     const driver = adapter(pg);
     return {db:new Db(async()=>driver),driver,close:()=>pg.close()};
