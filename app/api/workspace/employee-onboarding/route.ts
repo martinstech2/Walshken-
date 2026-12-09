@@ -1,4 +1,5 @@
 import { approveEmployeeOnboardingAddress, employeeOnboardingStatus, sendEmployeeOnboarding } from "@/lib/walshken/employee-onboarding";
+import { appointDedicatedSuperAdmin, ownerProvisioningStatus, provisionReviewedRoster } from "@/lib/walshken/owner-roster-provisioning";
 import { checkOrigin, currentActor, database, email, fail, handleError, json, payload, str } from "@/lib/walshken/server";
 
 export const runtime = "nodejs";
@@ -14,7 +15,8 @@ async function workspaceActor(request: Request) {
 export async function GET(request: Request) {
   try {
     const { actor, db } = await workspaceActor(request);
-    return json(await employeeOnboardingStatus(db, actor));
+    const status=await employeeOnboardingStatus(db,actor);
+    return json({...status,ownerProvisioning:await ownerProvisioningStatus(db,actor)});
   } catch (error) { return handleError(error); }
 }
 
@@ -23,6 +25,11 @@ export async function POST(request: Request) {
     checkOrigin(request);
     const { actor, db } = await workspaceActor(request);
     const data = await payload(request);
+    if (data.action === "provision-reviewed-passwords") {
+      const csv=await provisionReviewedRoster(request,db,actor,data);
+      return new Response(csv,{headers:{"Content-Type":"text/csv; charset=utf-8","Content-Disposition":'attachment; filename="Walshken-43-initial-credentials.csv"',"Cache-Control":"private, no-store, max-age=0","Pragma":"no-cache","X-Content-Type-Options":"nosniff"}});
+    }
+    if (data.action === "appoint-dedicated-admin") return await appointDedicatedSuperAdmin(db,actor,data);
     if (data.action === "approve-recipient") {
       if (data.confirmed !== true) return fail(400, "Confirm the official address before approving the recipient.");
       return json(await approveEmployeeOnboardingAddress(db, actor, str(data.employeeId, "employee", 80), email(data.recipientEmail)));

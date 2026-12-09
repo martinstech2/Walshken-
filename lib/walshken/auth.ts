@@ -30,8 +30,7 @@ async function codeMatches(input: string, expected: string) {
 }
 export const setupAllowed = () => Boolean(process.env.WALSHKEN_ADMIN_EMAIL && (process.env.WALSHKEN_SETUP_CODE?.length ?? 0) >= 24);
 
-export async function login(request: Request, action: string, data: Record<string, unknown>) {
-  const db = database();
+export async function login(request: Request, action: string, data: Record<string, unknown>, db: Db = database()) {
   const identity = staffIdentityEnabled();
   const { input: mailbox, username } = staffIdentifier(data.identifier ?? data.email, identity && action !== "bootstrap");
   const identifierColumn = username ? "login_username" : "email";

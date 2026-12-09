@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode, type FormEvent } from "react";
 import { roleNames, type Role } from "@/lib/walshken/catalog";
 import { Icon } from "./brand";
 import { api, dateText, Empty, Panel, Table, value, type RecordRow } from "./ui";
@@ -25,7 +25,9 @@ type Row = {
 };
 type Counts = { total: number; ready: number; accepted: number; delivered: number; failed: number; activated: number; held: number };
 type Batch = { startedAt: string; finishedAt: string | null; sent: number; failed: number; interrupted: boolean };
+type OwnerProvisioning = { rosterCount:number; installed:number; held:number; canIssue:boolean; dedicated:string; canAppoint:boolean };
 type Onboarding = {
+  ownerProvisioning?: OwnerProvisioning | null;
   canSend: boolean;
   providerConnected: boolean;
   awaitingTracking: boolean;
@@ -49,6 +51,60 @@ function Badge({ children }: { children: ReactNode }) {
     : /^(delivered|verified|activated|complete)$/i.test(label) ? " good"
     : /hold|pending|queue|sending|accepted|delay|await|progress/i.test(label) ? " warn" : "";
   return <span className={`status-tag${tone}`}>{label || "—"}</span>;
+}
+
+function OwnerProvisioningPanel({status,refresh,busy:parentBusy}:{status:OwnerProvisioning;refresh:()=>Promise<void>;busy:boolean}) {
+  const [action,setAction]=useState<"issue"|"appoint"|null>(null);
+  const [busy,setBusy]=useState(false);
+  const [message,setMessage]=useState("");
+  const [error,setError]=useState("");
+  const pending=useRef(false);
+  const eligible=action==="issue"?status.canIssue:status.canAppoint;
+  async function submit(event:FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if(pending.current||!action||!eligible||parentBusy) return;
+    const form=event.currentTarget;
+    const values=new FormData(form);
+    if(values.get("confirmed")!=="on") return;
+    pending.current=true;setBusy(true);setError("");setMessage("");
+    try {
+      const response=await fetch("/api/workspace/employee-onboarding",{method:"POST",cache:"no-store",
+        headers:{"Content-Type":"application/json"},body:JSON.stringify({action:action==="issue"?"provision-reviewed-passwords":"appoint-dedicated-admin",
+          password:String(values.get("password")??""),code:String(values.get("code")??""),confirmed:true})});
+      form.reset();
+      if(!response.ok) {const body=await response.json().catch(()=>({}));throw new Error(body.error??"The operation did not complete.");}
+      if(action==="issue") {
+        if(!response.headers.get("content-type")?.startsWith("text/csv")) throw new Error("The credential response was not a CSV.");
+        const url=URL.createObjectURL(await response.blob());
+        const anchor=document.createElement("a");anchor.href=url;anchor.download="Walshken-43-initial-credentials.csv";
+        document.body.appendChild(anchor);anchor.click();anchor.remove();setTimeout(()=>URL.revokeObjectURL(url),30_000);
+        setMessage("All 42 employee password sign-ins and the new Admin password sign-in passed. Keep the downloaded CSV private. Enroll the dedicated admin's authenticator and sign in with MFA, then return here to appoint Super Admin.");
+      } else setMessage("Super Admin appointed. Sign in again as super-admin with its password and authenticator.");
+      setAction(null);
+    } catch(problem) {setError(problem instanceof Error?problem.message:"Provisioning did not complete.");}
+    finally {form.reset();await refresh();pending.current=false;setBusy(false);}
+  }
+  return <section className={styles.confirmation} aria-busy={busy} aria-labelledby="owner-provisioning-title">
+    <h3 id="owner-provisioning-title">Owner-only permanent password provisioning</h3>
+    <p>{status.installed} of {status.rosterCount} employee passwords installed. {status.held} mailbox warnings retained. No invitations or emails are sent.</p>
+    <div className="row-actions">
+      <button type="button" className="btn btn-blue btn-small" disabled={busy||parentBusy||!status.canIssue} onClick={()=>setAction("issue")}>Provision 42 employees + dedicated Admin and download CSV</button>
+      <button type="button" className="btn btn-outline btn-small" disabled={busy||parentBusy||!status.canAppoint} onClick={()=>setAction("appoint")}>Appoint dedicated Super Admin</button>
+    </div>
+    {status.dedicated==="mfa-pending"&&<p className="form-note">Sign in as super-admin in a private browser window and enroll your authenticator. Keep the recovery codes securely, then sign in again with MFA and refresh this dashboard.</p>}
+    {status.dedicated==="mfa-enrolled"&&!status.canAppoint&&<p className="form-note">Complete a sign-in using the dedicated administrator's authenticator before appointment.</p>}
+    {status.dedicated==="super-admin"&&<p className="form-success">Dedicated Super Admin appointed. Sign in with its enrolled authenticator.</p>}
+    {action&&<form onSubmit={event=>void submit(event)} className={styles.confirmation}>
+      <p>{action==="issue"?"The operation only creates missing initial credentials for the exact reviewed roster and a new Admin. The CSV is delivered once; store it privately. The existing Owner is not changed.":"Confirm the separate, MFA-enrolled Admin's appointment to Super Admin."}</p>
+      <label>Current Owner password<input type="password" name="password" autoComplete="current-password" maxLength={160} required disabled={busy}/></label>
+      <label>Fresh authenticator code<input name="code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} required disabled={busy}/></label>
+      <label className="staff-check-field"><input type="checkbox" name="confirmed" required disabled={busy}/><span>I authorize this operation and will secure the credential download.</span></label>
+      <div className="row-actions"><button type="submit" className="btn btn-blue btn-small" disabled={busy||!eligible}>{busy?"Verifying and applying…":"Authorize"}</button>
+      <button type="button" className="btn btn-outline btn-small" disabled={busy} onClick={()=>setAction(null)}>Cancel</button></div>
+    </form>}
+    {message&&<p role="status" className="form-success">{message}</p>}
+    {error&&<p role="alert" className="form-error">{error}</p>}
+  </section>;
 }
 
 function OnboardingDashboard({ timeZone }: { timeZone?: string }) {
@@ -127,6 +183,7 @@ function OnboardingDashboard({ timeZone }: { timeZone?: string }) {
         onClick={() => { setError(""); void load(); }}>{loading ? "Checking…" : "Refresh status"}</button>
       {data && <Badge>{data.providerConnected ? "Resend connected" : "Resend setup pending"}</Badge>}
     </div>
+    {data?.ownerProvisioning && <OwnerProvisioningPanel status={data.ownerProvisioning} refresh={load} busy={busy||loading}/>}
     {data && !data.canSend && !data.batchRunning && <p className="form-note">{data.providerConnected
       ? "Invitation sending is unavailable in this environment."
       : "Connect a verified sender in Integrations before approving invitations."}</p>}
