@@ -30,6 +30,8 @@ export async function localRosterDatabase(extraMigrations = []) {
     }
     await pg.exec(`
       ALTER TABLE attendance ADD COLUMN IF NOT EXISTS shift_id text;
+      ALTER TABLE attendance ADD COLUMN IF NOT EXISTS release_stage text NOT NULL DEFAULT 'preview';
+      ALTER TABLE attendance ADD COLUMN IF NOT EXISTS workflow_version integer NOT NULL DEFAULT 1;
       CREATE TABLE IF NOT EXISTS shifts (
         id text PRIMARY KEY, org_id text NOT NULL, employee_id text NOT NULL,
         starts_at text NOT NULL, ends_at text NOT NULL, state text NOT NULL DEFAULT 'Published',
