@@ -4,6 +4,7 @@ import {saveNotificationEmailPreference} from "@/lib/walshken/notification-email
 import {privacyAction,privacyDownload} from "@/lib/walshken/staff-privacy";
 import {governanceAction} from "@/lib/walshken/staff-governance";
 import {workforceEnabled} from '@/lib/walshken/workforce';
+import {endScreenShareForEmployee} from "@/lib/walshken/screen-sharing";
 import { collaborationRelease, releasedMutationAreas } from "@/lib/walshken/release";
 import { documentsEnabled } from "@/lib/walshken/document-access";
 import { tasksEnabled } from "@/lib/walshken/tasks";
@@ -67,7 +68,7 @@ export async function POST(request: Request, context: Context) {
     const db=database();
     const actor=await currentActor(db,request);
     if(!actor) return fail(401,"Sign in to your staff workspace.");
-    if(area==="session"&&action==="logout") return await endSession(request,db,actor);
+    if(area==="session"&&action==="logout") { await endScreenShareForEmployee(db,actor,"Employee logged out"); return await endSession(request,db,actor); }
     if(needsStaffMfa(actor) && (area!=="mfa" || !["setup","confirm"].includes(action))) {
       return fail(403,"Set up your authenticator before using the staff workspace.");
     }
