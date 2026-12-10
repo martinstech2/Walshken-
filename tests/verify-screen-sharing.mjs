@@ -28,16 +28,18 @@ try{
  const denied=await screenSharingAction(db,ctx(people[4]),"consent",{decision:"Denied",consentVersion:screenConsentVersion});
  assert.equal(denied.decision,"Denied");
  assert.equal((await q("SELECT count(*)::int n FROM staff_screen_share_alerts WHERE recipient_id='admin'").first()).n,0);
- const employeeDenied=await screenSharingAction(db,ctx(people[3]),"consent",{decision:"Denied",consentVersion:screenConsentVersion});
+ const employee2={id:"employee2",employee_no:"EMP-3",role:"employee",name:"Employee Two",department_id:"d1",division_id:null,manager_id:"manager"};
+ await q("INSERT INTO employees(id,org_id,employee_no,name,email,login_username,role,department_id,manager_id) VALUES(?,?,?,?,?,?,?,?,?)","employee2","walshken","EMP-3","Employee Two","employee2@example.test","employee2","employee","d1","manager").run();
+ const employeeDenied=await screenSharingAction(db,ctx(employee2),"consent",{decision:"Denied",consentVersion:screenConsentVersion});
  assert.equal(employeeDenied.decision,"Denied");
- assert.equal((await q("SELECT count(*)::int n FROM staff_screen_share_alerts WHERE recipient_id='admin' AND employee_id='employee'").first()).n,1);
- await q("UPDATE staff_screen_share_sessions SET decision_at=now()-interval '2 minutes' WHERE employee_id='employee'").run();
- const req=await screenSharingAction(db,ctx(people[1]),"request-again",{employee:"employee",reason:"Please share your work screen for technical support."});
- const inbox=await screenSharingAction(db,ctx(people[3]),"status",{});
+ assert.equal((await q("SELECT count(*)::int n FROM staff_screen_share_alerts WHERE recipient_id='admin' AND employee_id='employee2'").first()).n,1);
+ await q("UPDATE staff_screen_share_sessions SET decision_at=now()-interval '2 minutes' WHERE employee_id='employee2'").run();
+ const req=await screenSharingAction(db,ctx(people[1]),"request-again",{employee:"employee2",reason:"Please share your work screen for technical support."});
+ const inbox=await screenSharingAction(db,ctx(employee2),"status",{});
  assert.equal(inbox.pending.id,req.requestId);
- const accepted=await screenSharingAction(db,ctx(people[3]),"respond",{requestId:req.requestId,decision:"Allowed",consentVersion:screenConsentVersion});
+ const accepted=await screenSharingAction(db,ctx(employee2),"respond",{requestId:req.requestId,decision:"Allowed",consentVersion:screenConsentVersion});
  assert.equal(accepted.decision,"Allowed");
  assert.equal((await q("SELECT count(*)::int n FROM staff_screen_share_audit").first()).n>=5,true);
- await assert.rejects(()=>screenSharingAction(db,ctx(people[4]),"request-again",{employee:"employee",reason:"Unauthorized request must fail."}),{status:403});
+ await assert.rejects(()=>screenSharingAction(db,ctx(people[4]),"request-again",{employee:"employee2",reason:"Unauthorized request must fail."}),{status:403});
  console.log("PASS isolated screen-sharing consent, denial, scoped administrator alert, repeat request, response, audit and unauthorized access tests.");
 }finally{await close();}
