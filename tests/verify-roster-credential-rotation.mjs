@@ -31,7 +31,7 @@ function parseCsvLine(line){
  cells.push(value);return cells;
 }
 try{
- await q("INSERT INTO organizations(id,name,time_zone) VALUES('walshken','Walshken','UTC')").run();
+ await q("UPDATE organizations SET time_zone='UTC' WHERE id='walshken'").run();
  const ownerId="rotation-owner",ownerNo="WK-ADMIN-8D13CD95FE";
  const ownerPassword="Owner-"+randomBytes(20).toString("base64url"),ownerSecret=randomBytes(20);
  const ownerHash=await passwordHash(ownerPassword);
