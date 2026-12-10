@@ -26,7 +26,7 @@ import type { SiteCatalog } from "@/lib/walshken/public-catalog";
 import type { Viewer } from "./workspace";
 import { ActionForm, api, dateText, Disclosure, Empty, hours, initials, money, options, Panel, Quick, Status, Table, value, type Field, type RecordRow } from "./ui";
 
-export type ViewData = {clientBilling?:boolean;staffIdentity?:boolean;
+export type ViewData = {shortPasswordAllowed?:boolean;clientBilling?:boolean;staffIdentity?:boolean;
   chatCalling?:{audio:boolean;video:boolean};
   roleWorkspace?:import("./workspace-role-manager").WorkspaceRoleData|null;
   directoryTarget?:boolean;
