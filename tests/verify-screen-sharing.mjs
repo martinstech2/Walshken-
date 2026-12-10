@@ -80,7 +80,7 @@ try{
  await q("INSERT INTO sessions(id,employee_id,expires_at,agent) VALUES(?,?,?,'isolated screen sharing test')",employeeContext.auth.id,"employee",signInExpiry).run();
  await q("INSERT INTO sessions(id,employee_id,expires_at,agent) VALUES(?,?,?,'isolated viewer test')",itContext.auth.id,"it-admin",itContext.auth.expires_at).run();
  await assert.rejects(()=>screenSharingAction(db,employeeContext,"start",{sessionId:allowed.sessionId}),{status:409});
- await q("INSERT INTO attendance(id,org_id,employee_id,starts_at,time_zone,release_stage,workflow_version,source) VALUES('active-screen-shift','walshken','employee',?,'UTC','preview',1,'Clock')",new Date(Date.now()-60000).toISOString()).run();
+ await q("INSERT INTO attendance(id,org_id,employee_id,starts_at,time_zone,release_stage,workflow_version) VALUES('active-screen-shift','walshken','employee',?,'UTC','preview',1)",new Date(Date.now()-60000).toISOString()).run();
  assert.equal((await screenSharingAction(db,employeeContext,"status",{})).own,null,"A new shift needs its own consent");
  const onShift=await screenSharingAction(db,employeeContext,"consent",{decision:"Allowed",consentVersion:screenConsentVersion});
  const settings={url:"wss://walshken-screen-test.livekit.cloud",apiKey:"isolated-screen-test",apiSecret:randomBytes(32).toString("hex")};
