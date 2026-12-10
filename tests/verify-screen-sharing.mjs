@@ -16,7 +16,7 @@ const ctx=p=>({actor:actor(p),auth:{id:"auth-"+p.id,expires_at:new Date(Date.now
 try{
  await q("INSERT INTO organizations(id,name) VALUES('walshken','Walshken') ON CONFLICT(id) DO NOTHING").run();
  await q("INSERT INTO units(id,org_id,kind,name) VALUES('d1','walshken','Department','One'),('d2','walshken','Department','Two') ON CONFLICT(id) DO NOTHING").run();
- for(const p of people)await q("INSERT INTO employees(id,org_id,employee_no,name,email,login_username,role,department_id,manager_id) VALUES(?,?,?,?,?,?,?, ?,?)",p.id,"walshken",p.employee_no,p.name,p.id+"@example.test",p.id,p.role,p.department_id,p.manager_id).run();
+ for(const p of people)await q("INSERT INTO employees(id,org_id,employee_no,name,email,login_username,role,department_id,manager_id,time_zone) VALUES(?,?,?,?,?,?,?,?,?,?)",p.id,"walshken",p.employee_no,p.name,p.id+"@example.test",p.id,p.role,p.department_id,p.manager_id,"UTC").run();
  const allowed=await screenSharingAction(db,ctx(people[3]),"consent",{decision:"Allowed",consentVersion:screenConsentVersion});
  assert.equal(allowed.decision,"Allowed");
  const status=await screenSharingAction(db,ctx(people[3]),"status",{});
@@ -29,7 +29,7 @@ try{
  assert.equal(denied.decision,"Denied");
  assert.equal((await q("SELECT count(*)::int n FROM staff_screen_share_alerts WHERE recipient_id='admin'").first()).n,0);
  const employee2={id:"employee2",employee_no:"EMP-3",role:"employee",name:"Employee Two",department_id:"d1",division_id:null,manager_id:"manager"};
- await q("INSERT INTO employees(id,org_id,employee_no,name,email,login_username,role,department_id,manager_id) VALUES(?,?,?,?,?,?,?,?,?)","employee2","walshken","EMP-3","Employee Two","employee2@example.test","employee2","employee","d1","manager").run();
+ await q("INSERT INTO employees(id,org_id,employee_no,name,email,login_username,role,department_id,manager_id,time_zone) VALUES(?,?,?,?,?,?,?,?,?,?)","employee2","walshken","EMP-3","Employee Two","employee2@example.test","employee2","employee","d1","manager","UTC").run();
  const employeeDenied=await screenSharingAction(db,ctx(employee2),"consent",{decision:"Denied",consentVersion:screenConsentVersion});
  assert.equal(employeeDenied.decision,"Denied");
  assert.equal((await q("SELECT count(*)::int n FROM staff_screen_share_alerts WHERE recipient_id='admin' AND employee_id='employee2'").first()).n,1);
