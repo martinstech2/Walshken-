@@ -86,7 +86,7 @@ async function snapshot(db:Db,ctx:ScreenContext,team=false){
  const visibleAlerts=[];for(const n of alerts)if(n.employee_id===a.id||await canView(db,ctx,n.employee_id))visibleAlerts.push(n);
  const people: {employeeId:string;name:string;employeeNo:string;session:ReturnType<typeof publicDaily>;signedIn:boolean;requestPending:boolean}[]=[];
  if(team&&entitled(ctx)){
-  const rows=await all<Person>(db,"SELECT * FROM employees WHERE org_id=? AND id<>? AND status='Active' AND employment_status<>'Ended' AND role<>'guest' ORDER BY name,id",org,a.id);
+  const rows=await all<Person>(db,"SELECT * FROM employees WHERE org_id=? AND id<>? AND status='Active' AND employment_status<>'Ended' AND role='employee' ORDER BY name,id",org,a.id);
   for(const p of rows)if(await scopeFor(db,a,p)){
    const row=await daily(db,p),signedIn=!!await one(db,"SELECT id FROM sessions WHERE employee_id=? AND ended_at IS NULL AND expires_at>? LIMIT 1",p.id,now());
    const requestPending=Boolean(row&&await one(db,"SELECT id FROM staff_screen_share_requests WHERE session_id=? AND status='Pending' AND request_version=?",row.id,row.request_version));
