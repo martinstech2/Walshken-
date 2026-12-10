@@ -10,6 +10,7 @@ export function SignIn({ready,initial,usernameEnabled=false,unavailableMessage="
   const [notice,setNotice]=useState("");
   const [error,setError]=useState(""),[pending,setPending]=useState(false);
   const [showPassword,setShowPassword]=useState(false);
+  const [shortPasswordPolicy,setShortPasswordPolicy]=useState(false);
   const recovering=mode==="recover";
   const activate=mode==="activate";
   const bootstrap=mode==="bootstrap";
@@ -21,6 +22,7 @@ export function SignIn({ready,initial,usernameEnabled=false,unavailableMessage="
     setNotice("");
     setShowPassword(false);
     setAuthenticator(false);
+    setShortPasswordPolicy(false);
   }
   async function submit(event:FormEvent<HTMLFormElement>){
     event.preventDefault();if(pending)return;setPending(true);setError("");
@@ -32,6 +34,7 @@ export function SignIn({ready,initial,usernameEnabled=false,unavailableMessage="
       const result=await response.json().catch(()=>({error:"The server did not return a usable response."}));
       if (mode==="login" && response.status===428 && result.passwordChangeRequired) {
         choose("first-password");
+        setShortPasswordPolicy(result.passwordPolicy==="six-alphanumeric");
         setPending(false);
         return;
       }
@@ -67,12 +70,12 @@ export function SignIn({ready,initial,usernameEnabled=false,unavailableMessage="
         {mode==="bootstrap"&&<label>Full name<input name="name" required autoComplete="name" maxLength={100}/></label>}
         <label>{usernameField?"Work email or username":"Work email"}<input name={usernameField?"identifier":"email"} type={usernameField?"text":"email"} defaultValue={identifier} required autoComplete="username" maxLength={254} autoCapitalize="none" spellCheck={false}/></label>
         {mode!=="login"&&!firstPassword&&<label>{bootstrap?"Setup code":recovering?"Saved recovery code":"Activation or reset code"}<input name="code" type="password" required maxLength={180} autoComplete="off"/></label>}
-        <div className="auth-password"><label htmlFor="staff-password">{firstPassword?"Temporary password":"Password"}<input id="staff-password" name="password" type={showPassword?"text":"password"} required minLength={mode==="login"||firstPassword?undefined:12} maxLength={160}
-          autoComplete={mode==="login"||firstPassword?"current-password":"new-password"} placeholder={mode==="login"||firstPassword?undefined:"At least 12 characters"}/></label>
+        <div className="auth-password"><label htmlFor="staff-password">{firstPassword?"Temporary password":"Password"}<input id="staff-password" name="password" type={showPassword?"text":"password"} required minLength={mode==="login"||firstPassword?undefined:6} maxLength={160}
+          autoComplete={mode==="login"||firstPassword?"current-password":"new-password"} placeholder={mode==="login"||firstPassword?undefined:"Set your password"}/></label>
           <button type="button" className="auth-reveal" aria-controls="staff-password" aria-label={showPassword?"Hide password":"Show password"} onClick={()=>setShowPassword(visible=>!visible)}>{showPassword?"Hide":"Show"}</button></div>
         {firstPassword&&<>
-          <label>New password<input name="newPassword" type="password" autoComplete="new-password" required minLength={12} maxLength={160}/></label>
-          <label>Confirm new password<input name="confirmPassword" type="password" autoComplete="new-password" required minLength={12} maxLength={160}/></label>
+          <label>New password<input name="newPassword" type="password" autoComplete="new-password" required minLength={shortPasswordPolicy?6:12} maxLength={shortPasswordPolicy?6:160} pattern={shortPasswordPolicy?"[A-Za-z0-9]{6}":undefined}/></label>
+          <label>Confirm new password<input name="confirmPassword" type="password" autoComplete="new-password" required minLength={shortPasswordPolicy?6:12} maxLength={shortPasswordPolicy?6:160} pattern={shortPasswordPolicy?"[A-Za-z0-9]{6}":undefined}/></label>
         </>}
         {mode==="login"&&(!usernameEnabled||authenticator)&&<label>Authenticator or recovery code {!usernameEnabled&&<small>(if set up)</small>}<input name="mfaCode" required={authenticator} aria-describedby={authenticator?"staff-authenticator-help":undefined} autoComplete="one-time-code" maxLength={24} autoCapitalize="none" spellCheck={false}/></label>}
         {authenticator&&<p className="form-note" id="staff-authenticator-help" role="status">Enter a current authenticator code or one of your unused recovery codes.</p>}
