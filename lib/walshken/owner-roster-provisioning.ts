@@ -174,6 +174,7 @@ export async function provisionReviewedRoster(request: Request, db: Db, actor: A
         needsStaffMfa(signed)!==staffMfaRequired(signed)) {
         return fail(409,"A real sign-in or access-policy check failed; no credentials were committed.");
       }
+      const verifiedActor=signed??fail(409,"The verification login did not create an authenticated staff session.");
       const signOutHeaders=new Headers(headers);
       signOutHeaders.set("cookie",sessionCookie+"="+token);
       await endSession(new Request(signInUrl,{headers:signOutHeaders}),tx,verifiedActor);
@@ -247,7 +248,7 @@ export async function rotateReviewedRosterCredentials(request:Request,db:Db,acto
       const verifiedActor=signed??fail(409,"The verification login did not create an authenticated staff session.");
       const signOutHeaders=new Headers(headers);
       signOutHeaders.set("cookie",sessionCookie+"="+token);
-      await endSession(new Request(signInUrl,{headers:signOutHeaders}),tx,signed);
+      await endSession(new Request(signInUrl,{headers:signOutHeaders}),tx,verifiedActor);
       if(await actorFor(tx,token))fail(409,"A verification session could not be closed. All changes were rolled back.");
       accounts.push({id:row.id,employeeNo,name:row.name,email:row.email,username:row.username,password,
         department:row.department,designation:row.designation,role:row.role,
