@@ -51,7 +51,7 @@ try{
   await q("INSERT INTO employees(id,org_id,employee_no,name,email,login_username,role) VALUES(?,?,?,?,?,?,?)",id,"walshken",employeeNo,name,email,username,role).run();
   await q("INSERT INTO credentials(employee_id,password_hash) VALUES(?,?)",id,await passwordHash(password)).run();
   await q("INSERT INTO staff_onboarding_roster(employee_id,org_id,email_approved,approved_email,hold_reason) VALUES(?,?,?,?,?)",
-    id,"walshken",i<32,email,i>=32?"Mailbox review retained":null).run();
+    id,"walshken",i<32,i<32?email:null,i>=32?"Mailbox review retained":null).run();
   await q("INSERT INTO sessions(id,employee_id,expires_at,agent) VALUES(?,?,?,'old session')", "old-"+i,id,new Date(Date.now()+3600000).toISOString()).run();
   originals.push({id,name,email,username,role});
  }
