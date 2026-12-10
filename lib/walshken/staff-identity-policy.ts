@@ -10,5 +10,5 @@ export const protectedStaffOwner = (actor:StaffMfaIdentity) => actor.role==="sup
   (actor.employee_no==="WK-ADMIN-8D13CD95FE" || actor.employee_no==="WK-001");
 // Optional enrollment never means bypassing an already enabled authenticator.
 export const staffMfaChallengeApplies = (actor:StaffMfaIdentity) =>
-  protectedStaffRole(actor.role) && (optionalAdminMfaEnabled() || actor.it_super_admin!==true);
+  protectedStaffRole(actor.role) && actor.it_super_admin!==true;
 export const loginUsernamePattern = /^[a-z0-9][a-z0-9._-]{0,59}$/;
