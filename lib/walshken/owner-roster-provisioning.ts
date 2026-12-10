@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomInt } from "node:crypto";
 import { login } from "./auth";
 import { passwordHash, passwordMatches } from "./passwords";
 import { verifyStaffMfa } from "./staff-mfa";
@@ -78,9 +78,21 @@ async function dedicatedAccount(db: Db, lock = false) {
 export async function ownerProvisioningStatus(db: Db, actor: Actor) {
   if (!enabled() || !ownerAccess(actor)) return null;
   await assertProductionTarget(db);
-  const [rows,dedicated]=await Promise.all([roster(db),dedicatedAccount(db)]);
+  const [rows,dedicated,mfa]=await Promise.all([
+    roster(db),dedicatedAccount(db),
+    one<{n:number}>(db,"SELECT count(*)::int n FROM staff_mfa m JOIN staff_onboarding_roster r ON r.employee_id=m.employee_id AND r.org_id=? WHERE m.confirmed_at IS NOT NULL",orgId),
+  ]);
   const installed=rows.filter(row=>row.has_credential).length;
-  return { rosterCount:rows.length, installed, held:rows.filter(row=>row.hold_reason).length,
+  const ordered=rows.slice().sort((a,b)=>a.name.localeCompare(b.name)||String(a.email).localeCompare(String(b.email)));
+  const expectedIds=ordered.map((_,i)=>"WAL"+String(i+1).padStart(3,"0"));
+  const idsUnassigned=rows.every(row=>!/^WAL[0-9]{3}$/.test(row.employee_no));
+  const idsAlreadyAssigned=ordered.every((row,i)=>row.employee_no===expectedIds[i]);
+  const canRotate=rows.length===42&&new Set(rows.map(row=>row.id)).size===42&&
+    new Set(rows.map(row=>row.email?.toLowerCase())).size===42&&new Set(rows.map(row=>row.username)).size===42&&
+    rows.filter(row=>row.role==="employee").length===41&&rows.filter(row=>row.role==="admin").length===1&&
+    rows.every(row=>row.status==="Active"&&row.employment_status!=="Ended"&&!row.auth_id&&row.has_credential&&!row.has_invitation&&
+      Boolean(row.email)&&loginUsernamePattern.test(row.username))&&(idsUnassigned||idsAlreadyAssigned)&&Number(mfa?.n??0)===0;
+  return { rosterCount:rows.length, installed, canRotate, held:rows.filter(row=>row.hold_reason).length,
     canIssue:rosterMatches(rows)&&!dedicated&&rows.every(row=>!row.has_credential&&!row.activated_at&&!row.has_invitation),
     dedicated:!dedicated?"not-created":dedicated.role==="super_admin"?"super-admin":dedicated.mfa_confirmed?"mfa-enrolled":"mfa-pending",
     canAppoint:Boolean(dedicated?.role==="admin"&&dedicated.status==="Active"&&dedicated.has_credential&&dedicated.mfa_confirmed&&dedicated.mfa_login),
@@ -94,7 +106,7 @@ function csvCell(value: string | null) {
   return '"'+(/^[=+\-@\t\r]/.test(s)?"'"+s:s).replaceAll('"','""')+'"';
 }
 function privateCsv(accounts:CredentialRow[]) {
-  const headings=["Employee ID","Employee name","Official email","Login username","Permanent initial password","Department","Designation","System role","Account status","Email verification status"];
+  const headings=["Employee ID","Employee name","Official email","Login username","Permanent password","Department","Designation","System role","Account status","Email verification status"];
   return [headings.map(csvCell).join(","),...accounts.map(a=>[
     a.employeeNo,a.name,a.email,a.username,a.password,a.department,a.designation,a.role,a.status,a.emailStatus,
   ].map(csvCell).join(","))].join("\r\n")+"\r\n";
@@ -162,14 +174,91 @@ export async function provisionReviewedRoster(request: Request, db: Db, actor: A
         needsStaffMfa(signed)!==staffMfaRequired(signed)) {
         return fail(409,"A real sign-in or access-policy check failed; no credentials were committed.");
       }
+      const verifiedActor=signed??fail(409,"The verification login did not create an authenticated staff session.");
       const signOutHeaders=new Headers(headers);
       signOutHeaders.set("cookie",sessionCookie+"="+token);
-      await endSession(new Request(signInUrl,{headers:signOutHeaders}),tx,signed);
+      await endSession(new Request(signInUrl,{headers:signOutHeaders}),tx,verifiedActor);
       if(await actorFor(tx,token)) fail(409,"A verification session could not be closed; no credentials were committed.");
       await audit(tx,actor,"Initial password sign-in verified; verification session closed","employee",account.id).run();
     }
     const finalRows=await roster(tx);
     if(!rosterMatches(finalRows)||finalRows.some(row=>!row.has_credential)) fail(409,"Final roster verification failed; nothing was provisioned.");
+    return privateCsv(accounts);
+  });
+}
+
+
+const rosterPasswordAlphabet="ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+function newRosterPassword(used:Set<string>){
+  let password="";
+  do{password=Array.from({length:6},()=>rosterPasswordAlphabet[randomInt(rosterPasswordAlphabet.length)]).join("");}
+  while(used.has(password));
+  used.add(password);
+  return password;
+}
+
+export async function rotateReviewedRosterCredentials(request:Request,db:Db,actor:Actor,data:Record<string,unknown>){
+  requireOwner(actor);
+  await throttle(db,"owner-roster-credential-rotation:"+actor.id,3,300_000);
+  return db.transaction(async tx=>{
+    await assertProductionTarget(tx);
+    await one(tx,"SELECT id FROM organizations WHERE id=? FOR UPDATE",orgId);
+    await confirmOwner(tx,actor,data);
+    const rows=await roster(tx,true);
+    const ordered=rows.slice().sort((a,b)=>a.name.localeCompare(b.name)||String(a.email).localeCompare(String(b.email)));
+    const newIds=ordered.map((_,i)=>"WAL"+String(i+1).padStart(3,"0"));
+    const alreadyAssigned=ordered.every((row,i)=>row.employee_no===newIds[i]);
+    const unassigned=rows.every(row=>!/^WAL[0-9]{3}$/.test(row.employee_no));
+    const valid=rows.length===42&&new Set(rows.map(row=>row.id)).size===42&&
+      new Set(rows.map(row=>row.email?.toLowerCase())).size===42&&new Set(rows.map(row=>row.username)).size===42&&
+      rows.filter(row=>row.role==="employee").length===41&&rows.filter(row=>row.role==="admin").length===1&&
+      rows.every(row=>row.status==="Active"&&row.employment_status!=="Ended"&&!row.auth_id&&row.has_credential&&!row.has_invitation&&
+        Boolean(row.email)&&loginUsernamePattern.test(row.username))&&(alreadyAssigned||unassigned);
+    if(!valid)fail(409,"The reviewed 42-account Production roster changed. No credentials were modified.");
+    const mfa=await one<{n:number}>(tx,"SELECT count(*)::int n FROM staff_mfa m JOIN staff_onboarding_roster r ON r.employee_id=m.employee_id AND r.org_id=? WHERE m.confirmed_at IS NOT NULL",orgId);
+    if(Number(mfa?.n??0)!==0)fail(409,"A roster account has an enrolled authenticator. Resolve its sign-in verification before rotation.");
+    const rosterIds=rows.map(row=>row.id);
+    const collisions=await all<{id:string}>(tx,
+      "SELECT id FROM employees WHERE org_id=? AND employee_no IN ("+newIds.map(()=>"?").join(",")+") AND id NOT IN ("+rosterIds.map(()=>"?").join(",")+")",
+      orgId,...newIds,...rosterIds);
+    if(collisions.length)fail(409,"A six-character employee ID is already used outside the original roster.");
+    const usedPasswords=new Set<string>();
+    const accounts:CredentialRow[]=[];
+    const headers=new Headers({"user-agent":"Walshken Owner-authorized 42-account credential rotation"});
+    const forwarded=request.headers.get("x-vercel-forwarded-for");
+    if(forwarded)headers.set("x-vercel-forwarded-for",forwarded);
+    const signInUrl=new URL("/api/workspace/session/login",request.url);
+    for(let i=0;i<ordered.length;i++){
+      const row=ordered[i],employeeNo=newIds[i],password=newRosterPassword(usedPasswords),stamp=now();
+      const hash=await passwordHash(password);
+      const changed=await run(tx,"UPDATE employees SET employee_no=? WHERE id=? AND org_id=? AND employee_no=?",
+        employeeNo,row.id,orgId,row.employee_no);
+      if(changed.count!==1)fail(409,"An employee ID changed during rotation. All changes were rolled back.");
+      const saved=await run(tx,"UPDATE credentials SET password_hash=?,updated_at=?,temporary_password_expires_at=NULL WHERE employee_id=?",
+        hash,stamp,row.id);
+      if(saved.count!==1)fail(409,"An employee credential is missing. All changes were rolled back.");
+      await run(tx,"UPDATE sessions SET ended_at=? WHERE employee_id=? AND ended_at IS NULL",stamp,row.id);
+      await run(tx,"UPDATE invitations SET consumed_at=? WHERE employee_id=? AND consumed_at IS NULL",stamp,row.id);
+      await audit(tx,actor,"Owner-approved six-character password and employee ID rotated","employee",row.id).run();
+      const result=await login(new Request(signInUrl,{headers}),"login",{identifier:row.username,password},tx);
+      const token=cookieValue(result.headers.get("set-cookie"),sessionCookie);
+      const signed=await actorFor(tx,token);
+      if(result.status!==200||!token||!signed||signed.id!==row.id||signed.role!==row.role)
+        fail(409,"A real login verification failed. All 42 changes were rolled back.");
+      const verifiedActor=signed??fail(409,"The verification login did not create an authenticated staff session.");
+      const signOutHeaders=new Headers(headers);
+      signOutHeaders.set("cookie",sessionCookie+"="+token);
+      await endSession(new Request(signInUrl,{headers:signOutHeaders}),tx,verifiedActor);
+      if(await actorFor(tx,token))fail(409,"A verification session could not be closed. All changes were rolled back.");
+      accounts.push({id:row.id,employeeNo,name:row.name,email:row.email,username:row.username,password,
+        department:row.department,designation:row.designation,role:row.role,
+        status:"Permanent password installed; real login verified",
+        emailStatus:row.hold_reason?"Mailbox review required":row.email_verified_at?"Verified":"Not verified"});
+    }
+    const finalRows=await roster(tx);
+    if(finalRows.length!==42||finalRows.some(row=>!/^WAL[0-9]{3}$/.test(row.employee_no)||!row.has_credential)||
+      new Set(finalRows.map(row=>row.employee_no)).size!==42)
+      fail(409,"Final 42-account verification failed. All changes were rolled back.");
     return privateCsv(accounts);
   });
 }

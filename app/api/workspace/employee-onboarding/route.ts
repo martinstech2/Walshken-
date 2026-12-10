@@ -1,5 +1,5 @@
 import { approveEmployeeOnboardingAddress, employeeOnboardingStatus, sendEmployeeOnboarding } from "@/lib/walshken/employee-onboarding";
-import { appointDedicatedSuperAdmin, ownerProvisioningStatus, provisionReviewedRoster } from "@/lib/walshken/owner-roster-provisioning";
+import { appointDedicatedSuperAdmin, ownerProvisioningStatus, provisionReviewedRoster, rotateReviewedRosterCredentials } from "@/lib/walshken/owner-roster-provisioning";
 import { checkOrigin, currentActor, database, email, fail, handleError, json, payload, str } from "@/lib/walshken/server";
 
 export const runtime = "nodejs";
@@ -29,6 +29,7 @@ export async function POST(request: Request) {
       const csv=await provisionReviewedRoster(request,db,actor,data);
       return new Response(csv,{headers:{"Content-Type":"text/csv; charset=utf-8","Content-Disposition":'attachment; filename="Walshken-43-initial-credentials.csv"',"Cache-Control":"private, no-store, max-age=0","Pragma":"no-cache","X-Content-Type-Options":"nosniff"}});
     }
+    if(data.action==="rotate-roster-credentials"){const csv=await rotateReviewedRosterCredentials(request,db,actor,data);return new Response(csv,{headers:{"Content-Type":"text/csv; charset=utf-8","Content-Disposition":'attachment; filename="Walshken-42-new-credentials.csv"',"Cache-Control":"private, no-store, max-age=0","Pragma":"no-cache","X-Content-Type-Options":"nosniff"}});}
     if (data.action === "appoint-dedicated-admin") return await appointDedicatedSuperAdmin(db,actor,data);
     if (data.action === "approve-recipient") {
       if (data.confirmed !== true) return fail(400, "Confirm the official address before approving the recipient.");
