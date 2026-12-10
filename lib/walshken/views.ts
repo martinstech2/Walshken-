@@ -31,7 +31,7 @@ import { staffIdentityEnabled } from "./staff-identity-policy";
 import { caseFileEnabled, clientPortalEnabled } from "./client-feature";
 import { stripeIntegrationSetup } from "./client-finance-payments";
 import { reminderSchedulerContext } from "./reminder-scheduler";
-import { all, canManage, canPayroll, canSuper, fail, integer, json, loadCatalog, needsStaffMfa, now, one, orgId, requireStaff, requireSuper, scope, staffMfaRequired, str, type Actor, type Db, type Row } from "./server";
+import { all, canManage, canPayroll, canSuper, fail, integer, json, loadCatalog, needsStaffMfa, now, one, orgId, requireStaff, requireSuper, scope, staffMfaAvailable, staffMfaRequired, str, type Actor, type Db, type Row } from "./server";
 import { localDate, timeRows } from "./work";
 import { directoryCanMessage, staffDirectoryAvatar, staffDirectoryPeople } from "./staff-search-directory";
 
@@ -104,7 +104,7 @@ export async function view(db:Db,actor:Actor,section:string,params:URLSearchPara
     ]);
     const employment=await employmentTermsOn(db,actor,localDate(now(),actor.time_zone));
     let holidayCalendar=row?.holiday_calendar;if(holidaysEnabled()&&actor.role!=='guest'&&!employment){const a=await assignmentOn(db,actor,localDate(now(),actor.time_zone),false);if(a)holidayCalendar=(await holidayRule(db,actor,a.jurisdiction,localDate(now(),actor.time_zone),a.rule_id)).config.calendar.name+' · '+a.location;}
-    return json({row:row&&{...row,...(employment?{country:employment.country,jurisdiction:employment.jurisdiction,time_zone:employment.time_zone,employment_type:employment.employment_type,expected_hours:employment.expected_hours,work_schedule:employment.schedule}:{}),holiday_calendar:holidayCalendar,mfa_enabled:actor.mfa_enabled,login_username:actor.login_username},sessions,compensation,mfaRequired,staffIdentity,privacyNotice:await currentNotice(db,actor)});
+    return json({row:row&&{...row,...(employment?{country:employment.country,jurisdiction:employment.jurisdiction,time_zone:employment.time_zone,employment_type:employment.employment_type,expected_hours:employment.expected_hours,work_schedule:employment.schedule}:{}),holiday_calendar:holidayCalendar,mfa_enabled:actor.mfa_enabled,login_username:actor.login_username},sessions,compensation,mfaRequired,mfaAvailable:staffMfaAvailable(actor),staffIdentity,privacyNotice:await currentNotice(db,actor)});
   }
   if(section==="dashboard"&&collaborationRelease()){
     const [conversations,events,alerts,unread,taskData,active]=await Promise.all([

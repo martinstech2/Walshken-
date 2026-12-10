@@ -18,7 +18,7 @@ export function StaffSecurity({ enabled, required }: { enabled: boolean; require
   </Panel>;
 
   return <Panel title="Two-factor authentication" note={enabled?"Your authenticator is enabled. It stays active until a replacement is verified."
-      :required?"Set up your authenticator to access the workspace.":"Use a time-based code from your authenticator app when signing in."}>
+      :required?"Set up your authenticator to access the workspace.":"Optional: enable an authenticator for an extra layer of protection. Without it, sign in with your email or username and password."}>
     {setup?.setupKey ? <>
       <div className="access-code">
         <strong>Authenticator setup key</strong>
@@ -31,7 +31,7 @@ export function StaffSecurity({ enabled, required }: { enabled: boolean; require
       <ActionForm path="mfa/setup" fields={enabled?[password,{...code,label:"Current authenticator or recovery code",max:24}]:[password]}
         submit={enabled?"Replace authenticator":"Set up authenticator"} onDone={setSetup}/>
       {enabled&&!required&&<ActionForm path="mfa/disable" fields={[password,{...code,label:"Authenticator or recovery code",max:24}]}
-        submit="Disable authenticator" onDone={()=>window.location.assign("/staff")}/>}
+        submit="Disable authenticator and use password sign-in" onDone={()=>window.location.assign("/staff")}/>}
     </>}
   </Panel>;
 }

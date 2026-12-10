@@ -3,8 +3,8 @@ import { login } from "./auth";
 import { passwordHash, passwordMatches } from "./passwords";
 import { verifyStaffMfa } from "./staff-mfa";
 import { governanceAction } from "./staff-governance";
-import { loginUsernamePattern, staffIdentityEnabled } from "./staff-identity-policy";
-import { actorFor, all, audit, cookieValue, endSession, fail, id, needsStaffMfa, now, one, orgId, requireSuper, run, sessionCookie, throttle, type Actor, type Db } from "./server";
+import { loginUsernamePattern, optionalAdminMfaEnabled, staffIdentityEnabled } from "./staff-identity-policy";
+import { actorFor, all, audit, cookieValue, endSession, fail, id, needsStaffMfa, now, one, orgId, requireSuper, run, sessionCookie, staffMfaRequired, throttle, type Actor, type Db } from "./server";
 
 // One-time, Owner-authenticated initial enrollment. No new authentication system,
 // no provider calls, no credential recovery or replacement of existing accounts.
@@ -142,9 +142,9 @@ export async function provisionReviewedRoster(request: Request, db: Db, actor: A
     const adminId=id();
     await run(tx,`INSERT INTO employees(id,org_id,employee_no,name,login_username,role,title,country,jurisdiction,time_zone,employment_type,expected_hours,break_policy)
       VALUES(?,?,?,'Walshken dedicated administrator',?,'admin','Workspace administrator','ZZ','','UTC','Unspecified',0,'unassigned')`,adminId,orgId,adminNumber,adminUsername);
-    await audit(tx,actor,"Dedicated Admin created; MFA and Super Admin appointment required","employee",adminId).run();
+    await audit(tx,actor,optionalAdminMfaEnabled()?"Dedicated Admin created; optional login MFA, protected appointment":"Dedicated Admin created; MFA and Super Admin appointment required","employee",adminId).run();
     await issue({id:adminId,employeeNo:adminNumber,name:"Walshken dedicated administrator",email:null,username:adminUsername,
-      department:null,designation:"Workspace administrator",role:"admin",status:"Password sign-in verified; MFA enrollment and Super Admin appointment required",emailStatus:"Username-only; not applicable"});
+      department:null,designation:"Workspace administrator",role:"admin",status:optionalAdminMfaEnabled()?"Password sign-in verified; MFA optional for regular sign-in; protected appointment required":"Password sign-in verified; MFA enrollment and Super Admin appointment required",emailStatus:"Username-only; not applicable"});
 
     // Use the exact production sign-in implementation, including throttles, role
     // checks, session creation, and MFA-enrollment gating. All checks and writes
@@ -159,7 +159,7 @@ export async function provisionReviewedRoster(request: Request, db: Db, actor: A
       const token=cookieValue(result.headers.get("set-cookie"),sessionCookie);
       const signed=await actorFor(tx,token);
       if(result.status!==200 || !token || !signed || signed.id!==account.id || signed.role!==account.role ||
-        (account.role==="admin" && !needsStaffMfa(signed)) || (account.role==="employee" && needsStaffMfa(signed))) {
+        needsStaffMfa(signed)!==staffMfaRequired(signed)) {
         return fail(409,"A real sign-in or access-policy check failed; no credentials were committed.");
       }
       const signOutHeaders=new Headers(headers);

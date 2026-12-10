@@ -78,8 +78,8 @@ function OwnerProvisioningPanel({status,refresh,busy:parentBusy}:{status:OwnerPr
         const url=URL.createObjectURL(await response.blob());
         const anchor=document.createElement("a");anchor.href=url;anchor.download="Walshken-43-initial-credentials.csv";
         document.body.appendChild(anchor);anchor.click();anchor.remove();setTimeout(()=>URL.revokeObjectURL(url),30_000);
-        setMessage("All 42 employee password sign-ins and the new Admin password sign-in passed. Keep the downloaded CSV private. Enroll the dedicated admin's authenticator and sign in with MFA, then return here to appoint Super Admin.");
-      } else setMessage("Super Admin appointed. Sign in again as super-admin with its password and authenticator.");
+        setMessage("All 42 employee password sign-ins and the new Admin password sign-in passed. Keep the downloaded CSV private. If using the protected dedicated-account appointment workflow, enroll its authenticator and sign in with MFA before returning here.");
+      } else setMessage("Super Admin appointed. Sign in again as super-admin with its password and any enabled authenticator.");
       setAction(null);
     } catch(problem) {setError(problem instanceof Error?problem.message:"Provisioning did not complete.");}
     finally {form.reset();await refresh();pending.current=false;setBusy(false);}
@@ -91,9 +91,9 @@ function OwnerProvisioningPanel({status,refresh,busy:parentBusy}:{status:OwnerPr
       <button type="button" className="btn btn-blue btn-small" disabled={busy||parentBusy||!status.canIssue} onClick={()=>setAction("issue")}>Provision 42 employees + dedicated Admin and download CSV</button>
       <button type="button" className="btn btn-outline btn-small" disabled={busy||parentBusy||!status.canAppoint} onClick={()=>setAction("appoint")}>Appoint dedicated Super Admin</button>
     </div>
-    {status.dedicated==="mfa-pending"&&<p className="form-note">Sign in as super-admin in a private browser window and enroll your authenticator. Keep the recovery codes securely, then sign in again with MFA and refresh this dashboard.</p>}
+    {status.dedicated==="mfa-pending"&&<p className="form-note">For this protected dedicated-account appointment, sign in as super-admin in a private browser window, enroll your authenticator and sign in again with MFA. Keep the recovery codes securely. Regular sign-in follows your workspace MFA policy.</p>}
     {status.dedicated==="mfa-enrolled"&&!status.canAppoint&&<p className="form-note">Complete a sign-in using the dedicated administrator's authenticator before appointment.</p>}
-    {status.dedicated==="super-admin"&&<p className="form-success">Dedicated Super Admin appointed. Sign in with its enrolled authenticator.</p>}
+    {status.dedicated==="super-admin"&&<p className="form-success">Dedicated Super Admin appointed. Sign in with its password and any enabled authenticator.</p>}
     {action&&<form onSubmit={event=>void submit(event)} className={styles.confirmation}>
       <p>{action==="issue"?"The operation only creates missing initial credentials for the exact reviewed roster and a new Admin. The CSV is delivered once; store it privately. The existing Owner is not changed.":"Confirm the separate, MFA-enrolled Admin's appointment to Super Admin."}</p>
       <label>Current Owner password<input type="password" name="password" autoComplete="current-password" maxLength={160} required disabled={busy}/></label>
