@@ -3,7 +3,7 @@ name: Verify release
 on:
   pull_request:
   push:
-    branches: [main, "codex/walshken-*"]
+    branches: [main, "codex/walshken-*", "feature/walshken-*"]
   workflow_dispatch:
 
 permissions:

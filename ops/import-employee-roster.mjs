@@ -8,7 +8,7 @@ import { applyEmployeeRoster, planEmployeeRoster } from "../lib/walshken/employe
 const repository = fileURLToPath(new URL("../",import.meta.url));
 const originalProject = "ssggjxyexwkshtcypsaq";
 
-export async function localRosterDatabase() {
+export async function localRosterDatabase(extraMigrations = []) {
   const {PGlite} = await import("@electric-sql/pglite");
   const pg = new PGlite();
   const adapter = connection => ({
@@ -27,6 +27,25 @@ export async function localRosterDatabase() {
     for (const file of ["20261201110000_custom_staff_roles.sql","20261201110500_staff_username_identity.sql",
       "20261201110501_staff_username_identifier_required.sql","20261206090000_staff_employee_onboarding.sql"]) {
       await pg.exec(await readFile(resolve(repository,"supabase/migrations",file),"utf8"));
+    }
+    await pg.exec(`
+      ALTER TABLE attendance ADD COLUMN IF NOT EXISTS shift_id text;
+      ALTER TABLE breaks ADD COLUMN IF NOT EXISTS voided_at text;
+      ALTER TABLE attendance ADD COLUMN IF NOT EXISTS release_stage text NOT NULL DEFAULT 'preview';
+      ALTER TABLE attendance ADD COLUMN IF NOT EXISTS workflow_version integer NOT NULL DEFAULT 1;
+      CREATE TABLE IF NOT EXISTS shifts (
+        id text PRIMARY KEY, org_id text NOT NULL, employee_id text NOT NULL,
+        starts_at text NOT NULL, ends_at text NOT NULL, state text NOT NULL DEFAULT 'Published',
+        release_stage text NOT NULL DEFAULT 'preview', workflow_version integer NOT NULL DEFAULT 1
+      );
+      ALTER TABLE shifts ADD COLUMN IF NOT EXISTS state text NOT NULL DEFAULT 'Published';
+      ALTER TABLE shifts ADD COLUMN IF NOT EXISTS release_stage text NOT NULL DEFAULT 'preview';
+      ALTER TABLE shifts ADD COLUMN IF NOT EXISTS workflow_version integer NOT NULL DEFAULT 1;
+    `);
+    await pg.exec("CREATE ROLE walshken_client_qa_runtime NOLOGIN; CREATE ROLE walshken_production_app NOLOGIN;");
+    for (const migration of extraMigrations) {
+      if (!migration.startsWith("ops/screen-sharing/")) throw new Error("Only monitoring fixture migrations are allowed.");
+      await pg.exec(await readFile(resolve(repository,migration),"utf8"));
     }
     await pg.exec("INSERT INTO organizations(id,name) VALUES('walshken','Walshken') ON CONFLICT DO NOTHING;");
     const driver = adapter(pg);

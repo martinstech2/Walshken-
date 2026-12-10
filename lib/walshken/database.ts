@@ -4,7 +4,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { Pool, type PoolClient } from "pg";
 import { attachDatabasePool } from "@vercel/functions";
 import type { PGlite } from "@electric-sql/pglite";
-import { requireCaseFilePreviewTarget } from "./case-file-preview-target";
+import { normalizeDatabaseUrl, requireCaseFilePreviewTarget } from "./case-file-preview-target";
 import { previewDatabasePaused } from "./preview-database";
 
 type Result = { rows: unknown[]; count: number };
@@ -87,7 +87,8 @@ function postgresAdapter(pool: Pool): Adapter {
   };
 }
 
-function pooledPostgres(url: string) {
+function pooledPostgres(rawUrl: string) {
+  const url = normalizeDatabaseUrl(rawUrl);
   const ca = process.env.WALSHKEN_DATABASE_CA?.trim();
   const preview = process.env.VERCEL_ENV === "preview";
   const caseFilePreview = preview && process.env.WALSHKEN_CASE_FILE_ENABLED === "1";
@@ -172,9 +173,9 @@ export class Db {
 }
 export function workspaceDatabase() {
   if (previewDatabasePaused()) return null;
-  const url = process.env.DATABASE_URL;
-  if (url) {
-    return new Db(async () => state.walshkenPg ??= pooledPostgres(url));
+  const rawUrl = process.env.DATABASE_URL;
+  if (rawUrl) {
+    return new Db(async () => state.walshkenPg ??= pooledPostgres(rawUrl));
   }
   if (process.env.NODE_ENV === "test") {
     return new Db(() => state.walshkenLocal ??= localAdapter());
