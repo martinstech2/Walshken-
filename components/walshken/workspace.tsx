@@ -145,7 +145,7 @@ export function Workspace({section,allowed,actor}:{section:string;allowed:readon
           {canProfile&&<a href={href("profile")} className="avatar avatar-small" aria-label="My profile" title="My profile">{initials(actor.name)}</a>}
         </div></header>
       <main className="workspace-main" id="staff-main" tabIndex={-1}>
-        <ScreenShareConsentPrompt/>
+        {actor.role==="employee"&&allowed.includes("screen-sharing")&&<ScreenShareConsentPrompt/>}
         {messaging ? <h1 className="sr-only">Messages</h1> : <div className="workspace-title"><div>
           <h1>{isDashboard?`Welcome, ${actor.name.trim().split(/\s+/)[0]}`:nav?.[1]}</h1>{notes[section]&&<p>{notes[section]}</p>}</div>
           {isDashboard&&<time className="workspace-date"><Icon name="calendar" size={16}/>{new Intl.DateTimeFormat("en-CA",{dateStyle:"full",timeZone:actor.timeZone}).format(new Date())}</time>}</div>}
