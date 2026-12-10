@@ -142,7 +142,8 @@ export function sessionSet(request: Request, value: string, maxAge: number, name
 export async function actorFor(db: Db, token: string): Promise<Actor | null> {
   if (!/^[0-9a-f-]{72}$/.test(token)) return null;
   const identity = staffIdentityEnabled();
-  const actor = await one<Actor & { mfa_verified_at?: string | null }>(db, `SELECT e.*${identity ? ",s.mfa_verified_at" : ""}, EXISTS (SELECT 1 FROM staff_it_super_admin_members it WHERE it.org_id=e.org_id AND it.employee_id=e.id AND it.role_key='IT_SUPER_ADMIN' AND it.active) AS it_super_admin, CASE WHEN EXISTS (SELECT 1 FROM staff_mfa m WHERE m.employee_id=e.id AND m.confirmed_at IS NOT NULL)
+  const itEnabled = process.env.WALSHKEN_IT_SUPER_ADMIN_ENABLED === "1";
+  const actor = await one<Actor & { mfa_verified_at?: string | null }>(db, `SELECT e.*${identity ? ",s.mfa_verified_at" : ""}, ${itEnabled ? "EXISTS (SELECT 1 FROM staff_it_super_admin_members it WHERE it.org_id=e.org_id AND it.employee_id=e.id AND it.role_key='IT_SUPER_ADMIN' AND it.active)" : "FALSE"} AS it_super_admin, CASE WHEN EXISTS (SELECT 1 FROM staff_mfa m WHERE m.employee_id=e.id AND m.confirmed_at IS NOT NULL)
       THEN 1 ELSE 0 END AS mfa_enabled
     FROM employees e JOIN sessions s ON s.employee_id=e.id
     WHERE e.status='Active' AND e.employment_status<>'Ended' AND s.id=? AND s.ended_at IS NULL AND s.expires_at>?`, await digest(token), now());
@@ -180,8 +181,9 @@ export async function issueSession(request: Request, db: Db, actor: Actor, passw
     const credential = await one<{ password_hash: string; temporary_password_expires_at: string | null }>(tx,
       "SELECT password_hash,to_jsonb(c)->>'temporary_password_expires_at' AS temporary_password_expires_at FROM credentials c WHERE employee_id=? FOR UPDATE", actor.id);
     if (credential?.password_hash !== passwordHash || credential.temporary_password_expires_at) return fail(401, "Sign in with your current password.");
+    const itEnabled = process.env.WALSHKEN_IT_SUPER_ADMIN_ENABLED === "1";
     const active = await one<Pick<Actor, "role"> & {it_super_admin?: boolean}>(tx,
-      `SELECT e.role, EXISTS (SELECT 1 FROM staff_it_super_admin_members it WHERE it.org_id=e.org_id AND it.employee_id=e.id AND it.role_key='IT_SUPER_ADMIN' AND it.active) AS it_super_admin
+      `SELECT e.role, ${itEnabled ? "EXISTS (SELECT 1 FROM staff_it_super_admin_members it WHERE it.org_id=e.org_id AND it.employee_id=e.id AND it.role_key='IT_SUPER_ADMIN' AND it.active)" : "FALSE"} AS it_super_admin
        FROM employees e WHERE e.id=? AND e.org_id=? AND e.status='Active' AND e.employment_status<>'Ended'
        AND e.email IS NOT DISTINCT FROM ?${identity ? " AND e.login_username IS NOT DISTINCT FROM ?" : ""} FOR UPDATE OF e`,
       actor.id, actor.org_id, actor.email, ...(identity ? [actor.login_username ?? null] : []));
