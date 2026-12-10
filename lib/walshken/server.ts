@@ -13,12 +13,13 @@ export type Row = Record<string, string | number | null>;
 export type Actor = {
   id: string; org_id: string; auth_id: string | null; email: string | null; login_username?: string | null; name: string; role: Role; status: string;
   employee_no: string; department_id: string | null; division_id: string | null; manager_id: string | null;
-  office_id: string | null; country: string; jurisdiction: string; time_zone: string; break_policy: string; employment_status?: string; mfa_enabled?: number; permissions?: StaffPermission[]; payrollAction?: import("./staff-permissions").StaffAction; staffAction?: import("./staff-permissions").StaffAction;
+  office_id: string | null; country: string; jurisdiction: string; time_zone: string; break_policy: string; employment_status?: string; mfa_enabled?: number; it_super_admin?: boolean; permissions?: StaffPermission[]; payrollAction?: import("./staff-permissions").StaffAction; staffAction?: import("./staff-permissions").StaffAction;
   workspaceRules?: import("./workspace-features").FeatureRule[];
   customRoleId?:string; customRoleName?:string; customRoleInactive?:boolean; privateContentPolicy?:boolean;
 };
 export const orgId = "walshken";
-export const staffMfaRequired = (actor: Pick<Actor, "role">) => staffIdentityEnabled()
+export const staffMfaRequired = (actor: Pick<Actor, "role"> & Partial<Pick<Actor, "it_super_admin">>) =>
+  actor.it_super_admin === true ? false : staffIdentityEnabled()
   ? protectedStaffRole(actor.role) : process.env.WALSHKEN_REQUIRE_STAFF_MFA === "1";
 export const needsStaffMfa = (actor: Actor) => staffMfaRequired(actor) && !actor.mfa_enabled;
 export const sessionCookie = "walshken_session";
@@ -141,14 +142,15 @@ export function sessionSet(request: Request, value: string, maxAge: number, name
 export async function actorFor(db: Db, token: string): Promise<Actor | null> {
   if (!/^[0-9a-f-]{72}$/.test(token)) return null;
   const identity = staffIdentityEnabled();
-  const actor = await one<Actor & { mfa_verified_at?: string | null }>(db, `SELECT e.*${identity ? ",s.mfa_verified_at" : ""}, CASE WHEN EXISTS (SELECT 1 FROM staff_mfa m WHERE m.employee_id=e.id AND m.confirmed_at IS NOT NULL)
+  const actor = await one<Actor & { mfa_verified_at?: string | null }>(db, `SELECT e.*${identity ? ",s.mfa_verified_at" : ""}, EXISTS (SELECT 1 FROM staff_it_super_admin_members it WHERE it.org_id=e.org_id AND it.employee_id=e.id AND it.role_key='IT_SUPER_ADMIN' AND it.active) AS it_super_admin, CASE WHEN EXISTS (SELECT 1 FROM staff_mfa m WHERE m.employee_id=e.id AND m.confirmed_at IS NOT NULL)
       THEN 1 ELSE 0 END AS mfa_enabled
     FROM employees e JOIN sessions s ON s.employee_id=e.id
     WHERE e.status='Active' AND e.employment_status<>'Ended' AND s.id=? AND s.ended_at IS NULL AND s.expires_at>?`, await digest(token), now());
-  if (identity && actor && protectedStaffRole(actor.role) && actor.mfa_enabled && !actor.mfa_verified_at) return null;
+  if (identity && actor && protectedStaffRole(actor.role) && actor.mfa_enabled && !actor.mfa_verified_at && !actor.it_super_admin) return null;
   return actor ? staffActorWithAccess(db, actor) : null;
 }
 export async function staffActorWithAccess(db: Db, actor: Actor): Promise<Actor> {
+  if (actor.it_super_admin) actor.customRoleName = "IT Super Admin";
   if (staffReadinessEnabled() && actor.role !== "super_admin" && actor.role !== "guest") {
     actor.permissions = await all<StaffPermission>(db, `SELECT id,action,scope_type,scope_id,effect
       FROM staff_action_permissions WHERE org_id=? AND
@@ -178,13 +180,15 @@ export async function issueSession(request: Request, db: Db, actor: Actor, passw
     const credential = await one<{ password_hash: string; temporary_password_expires_at: string | null }>(tx,
       "SELECT password_hash,to_jsonb(c)->>'temporary_password_expires_at' AS temporary_password_expires_at FROM credentials c WHERE employee_id=? FOR UPDATE", actor.id);
     if (credential?.password_hash !== passwordHash || credential.temporary_password_expires_at) return fail(401, "Sign in with your current password.");
-    const active = await one<Pick<Actor, "role">>(tx,
-      `SELECT role FROM employees WHERE id=? AND org_id=? AND status='Active' AND employment_status<>'Ended'
-       AND email IS NOT DISTINCT FROM ?${identity ? " AND login_username IS NOT DISTINCT FROM ?" : ""} FOR UPDATE`,
+    const active = await one<Pick<Actor, "role"> & {it_super_admin?: boolean}>(tx,
+      `SELECT e.role, EXISTS (SELECT 1 FROM staff_it_super_admin_members it WHERE it.org_id=e.org_id AND it.employee_id=e.id AND it.role_key='IT_SUPER_ADMIN' AND it.active) AS it_super_admin
+       FROM employees e WHERE e.id=? AND e.org_id=? AND e.status='Active' AND e.employment_status<>'Ended'
+       AND e.email IS NOT DISTINCT FROM ?${identity ? " AND e.login_username IS NOT DISTINCT FROM ?" : ""} FOR UPDATE OF e`,
       actor.id, actor.org_id, actor.email, ...(identity ? [actor.login_username ?? null] : []));
     if (!active || active.role !== actor.role) return fail(401, "Sign in with your current staff identity.");
-    const verified = verify && (!identity || protectedStaffRole(active.role)) ? await verify(tx) : false;
-    if (identity && protectedStaffRole(active.role) && !verified && await one(tx,
+    const itSuperAdmin = active.it_super_admin === true;
+    const verified = verify && (!identity || (protectedStaffRole(active.role) && !itSuperAdmin)) ? await verify(tx) : false;
+    if (identity && protectedStaffRole(active.role) && !itSuperAdmin && !verified && await one(tx,
       "SELECT employee_id FROM staff_mfa WHERE employee_id=? AND confirmed_at IS NOT NULL", actor.id)) {
       return fail(401, "Enter your authenticator or recovery code.");
     }
@@ -205,7 +209,7 @@ export async function endSession(request: Request, db: Db, actor: Actor) {
 export function expiredSession(request: Request) {
   return json({ ok: true }, 200, { "Set-Cookie": sessionSet(request, "", 0) });
 }
-export const canSuper = (actor: Actor) => actor.role === "super_admin";
+export const canSuper = (actor: Actor) => actor.role === "super_admin" || actor.it_super_admin === true;
 export const canPayroll = (actor: Actor) => actor.role === "super_admin" || actor.role === "hr";
 export const canManage = (actor: Actor) => ["super_admin", "admin", "hr", "manager"].includes(actor.role);
 export const isStaff = (actor: Actor) => actor.role !== "guest";
