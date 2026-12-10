@@ -8,7 +8,7 @@ export type ResponseData = { ok?: boolean; message?: string; code?: string; erro
 export type Field = {
   preserveLocalValue?: boolean;
   name: string; label: string; type?: string; options?: readonly (string | readonly [string,string])[];
-  value?: string | number | null; placeholder?: string; required?: boolean; min?: number; max?: number; multiple?: boolean; autoComplete?: string; accept?:string;
+  value?: string | number | null; placeholder?: string; required?: boolean; min?: number; max?: number; pattern?:string; multiple?: boolean; autoComplete?: string; accept?:string;
 };
 export const value = (row:RecordRow|undefined,key:string) => String(row?.[key] ?? "");
 export const initials = (name:string) => name.split(/\s+/).slice(0,2).map((part)=>part[0]?.toUpperCase()).join("") || "W";
@@ -72,7 +72,7 @@ export function FieldInput({field}:{field:Field}){
       {field.options.map((item)=>{const [key,label]=typeof item==="string"?[item,item]:item;return <option key={key} value={key}>{label}</option>;})}</select>
     :field.type==="textarea"?<textarea name={field.name} rows={3} defaultValue={String(field.value??"")} required={field.required} placeholder={field.placeholder} maxLength={field.max??3000}/>
     :<input name={field.name} type={field.type??"text"} required={field.required} defaultValue={field.value==null?undefined:field.value}
-      step={field.type==="number"?"any":undefined} min={field.type==="number"?field.min:undefined} minLength={field.type==="password"?field.min:undefined} max={field.type==="number"?field.max:undefined} maxLength={field.type==="number"?undefined:field.max}
+      step={field.type==="number"?"any":undefined} min={field.type==="number"?field.min:undefined} minLength={field.type==="password"?field.min:undefined} max={field.type==="number"?field.max:undefined} maxLength={field.type==="number"?undefined:field.max} pattern={field.pattern}
       placeholder={field.placeholder} accept={field.accept} autoComplete={field.autoComplete ?? (field.type==="password"?"new-password":undefined)}/>}
   </label>;
 }
