@@ -1,87 +1,227 @@
 "use client";
 import {useCallback,useEffect,useRef,useState,type FormEvent} from "react";
-import {Room,RoomEvent,Track} from "livekit-client";
+import {useRouter} from "next/navigation";
+import Link from "next/link";
+import {Room,RoomEvent,Track,type RemoteTrack} from "livekit-client";
 type Snapshot={own:any;pending:{id:string;reason:string;requesterLabel:string}|null;workActive:boolean;canManage:boolean;owner:boolean;it:boolean;team:any[];alerts:any[];candidates:any[]};
-async function api(body?:Record<string,unknown>,team=false){const r=await fetch("/api/workspace/screen-sharing"+(team?"?team=1":""),{method:body?"POST":"GET",cache:"no-store",headers:body?{"Content-Type":"application/json"}:undefined,body:body?JSON.stringify(body):undefined});const j=await r.json();if(!r.ok)throw new Error(j.error??"Screen-sharing request failed.");return j;}
+async function api(body?:Record<string,unknown>,team=false,keepalive=false){const r=await fetch("/api/workspace/screen-sharing"+(team?"?team=1":""),{method:body?"POST":"GET",cache:"no-store",keepalive,headers:body?{"Content-Type":"application/json"}:undefined,body:body?JSON.stringify(body):undefined});const j=await r.json();if(!r.ok)throw new Error(j.error??"Screen-sharing request failed.");return j;}
 function ConsentDialog({onAnswer,busy,pending}:{onAnswer:(decision:"Allowed"|"Denied",requestId?:string)=>void;busy:boolean;pending:string|null}){
- return <div className="screen-consent-backdrop" role="dialog" aria-modal="true" aria-labelledby="screen-consent-title"><section className="screen-consent-card">
+ return <div className="screen-consent-backdrop" role="dialog" aria-modal="true" aria-labelledby="screen-consent-title" aria-describedby="screen-consent-purpose"><section className="screen-consent-card">
   <h2 id="screen-consent-title">Did you authorize to Walshken?</h2>
   <p id="screen-consent-purpose">Screen sharing and monitoring during your work shift.</p>
   <div className="row-actions"><button className="btn btn-blue" disabled={busy} aria-describedby="screen-consent-purpose" onClick={()=>onAnswer("Allowed",pending??undefined)}>YES</button><button className="btn btn-outline" disabled={busy} aria-describedby="screen-consent-purpose" onClick={()=>onAnswer("Denied",pending??undefined)}>NO</button></div>
-  <details><summary>Screen-sharing policy</summary><p>YES permits optional sharing requests from authorized administrators and Walshken IT. Nothing is captured unless you explicitly choose a screen or tab in your browser. Active viewers are disclosed in the sharing status. You may decline, stop or revoke at any time. Access is audited.</p></details>
+  <details><summary>Screen-sharing policy</summary><p>YES authorizes voluntary sharing during your shift and opens the browser sharing chooser when you are clocked in. Nothing is transmitted unless you explicitly choose a screen or work tab. Authorized administrators and Walshken IT may view it while sharing is active, including when you navigate within Walshken. Active viewers are disclosed. You may decline, stop or revoke at any time. Access is audited.</p></details>
  </section></div>;
 }
+// This publisher is mounted once in app/staff/layout.tsx, NOT in individual pages.
+type Publisher = {sessionId:string;publisherKey:string;stream:MediaStream;room:Room;started:number;seenLive:boolean;checking:boolean};
+type CaptureResult = {stream:MediaStream;error?:never}|{stream?:never;error:string};
+const stopTracks=(stream:MediaStream|null|undefined)=>stream?.getTracks().forEach(t=>t.stop());
+const stopPayload=(sessionId:string,publisherKey:string)=>({action:"stop",sessionId,publisherKey});
+function explain(e:unknown,fallback:string){return e instanceof Error?e.message:fallback;}
+async function chooseDisplay():Promise<CaptureResult>{
+ try{
+  if(!navigator.mediaDevices?.getDisplayMedia)throw new Error("Use a supported desktop browser over HTTPS to share a work tab.");
+  // A visible employee click must call the browser chooser immediately. These are
+  // preferences, not permission grants. No captured media is published yet.
+  const options:DisplayMediaStreamOptions & {preferCurrentTab:boolean}={video:{frameRate:15},audio:false,preferCurrentTab:true};
+  const stream=await navigator.mediaDevices.getDisplayMedia(options);
+  return {stream};
+ }catch(e){return {error:explain(e,"Browser sharing permission was not granted.")};}
+}
 export function ScreenShareConsentPrompt(){
- const [data,setData]=useState<Snapshot|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(""),[sharing,setSharing]=useState(false);
- const [room,setRoom]=useState<Room|null>(null),[video,setVideo]=useState<HTMLVideoElement|null>(null);
- const [viewers,setViewers]=useState<string[]>([]);
- const roomRef=useRef<Room|null>(null),trackRef=useRef<MediaStreamTrack|null>(null),sessionRef=useRef<string|null>(null),timer=useRef<ReturnType<typeof setInterval>|null>(null);
- const load=useCallback(async()=>{try{setData(await api());}catch(e){setError(e instanceof Error?e.message:"Unable to load sharing status.");}},[]);
- useEffect(()=>{void load();const t=setInterval(()=>void load(),15000);return()=>{clearInterval(t);if(timer.current)clearInterval(timer.current);trackRef.current?.stop();void roomRef.current?.disconnect();};},[load]);
+ const router=useRouter();
+ const [data,setData]=useState<Snapshot|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState(""),[sharing,setSharing]=useState(false),[viewers,setViewers]=useState<string[]>([]);
+ const mounted=useRef(false),busyRef=useRef(false),sequence=useRef(0),captureRef=useRef<MediaStream|null>(null),publisher=useRef<Publisher|null>(null),timer=useRef<ReturnType<typeof setInterval>|null>(null);
+ const load=useCallback(async()=>{try{const next=await api();if(mounted.current)setData(next);}catch(e){if(mounted.current)setError(explain(e,"Unable to load sharing status."));}},[]);
+ const releaseLocal=useCallback(()=>{
+  // Stop capture immediately; never wait for a network call to stop local media.
+  sequence.current++;
+  const previous=publisher.current;publisher.current=null;
+  if(timer.current)clearInterval(timer.current);timer.current=null;
+  stopTracks(captureRef.current);captureRef.current=null;
+  if(previous)void previous.room.disconnect().catch(()=>{});
+  if(mounted.current){setSharing(false);setViewers([]);}
+  return previous;
+ },[]);
+ const stop=useCallback(async(quiet=false)=>{
+  const previous=releaseLocal();
+  if(previous)try{await api(stopPayload(previous.sessionId,previous.publisherKey));}catch(e){if(mounted.current&&!quiet)setError(explain(e,"Stop request failed. The local screen is no longer being captured."));}
+  if(mounted.current)await load();
+ },[releaseLocal,load]);
+ useEffect(()=>{
+  mounted.current=true;void load();const t=setInterval(()=>void load(),15000);
+  const leaving=()=>{const previous=releaseLocal();if(previous)void api(stopPayload(previous.sessionId,previous.publisherKey),false,true).catch(()=>{});};
+  window.addEventListener("pagehide",leaving);
+  return()=>{mounted.current=false;clearInterval(t);window.removeEventListener("pagehide",leaving);leaving();};
+ },[load,releaseLocal]);
+ useEffect(()=>{
+  // Existing staff links in messages, task details, notifications, etc. must
+  // not replace the document while the employee is sharing. Do not intercept
+  // external links, downloads, activation, new windows, or modified clicks.
+  const navigate=(href:string)=>{
+   if(!publisher.current&&!captureRef.current&&!busyRef.current)return false;
+   const target=new URL(href,window.location.href);
+   if(target.origin!==window.location.origin||!/^\\/staff(?:\\/[a-z0-9-]+)?\\/?$/.test(target.pathname)||target.pathname.replace(/\\/$/,"")==="/staff/activate")return false;
+   if(target.pathname===window.location.pathname&&target.search===window.location.search)return false;
+   router.push(target.pathname+target.search+target.hash);return true;
+  };
+  const click=(event:MouseEvent)=>{
+   if(event.defaultPrevented||event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
+   const element=event.target instanceof Element?event.target.closest("a[href]"):null;
+   if(!(element instanceof HTMLAnchorElement)||element.hasAttribute("download")||(element.target&&element.target!=="_self"))return;
+   if(navigate(element.href))event.preventDefault();
+  };
+  const search=(event:Event)=>{const href=(event as CustomEvent<string>).detail;if(typeof href==="string"&&navigate(href))event.preventDefault();};
+  document.addEventListener("click",click);window.addEventListener("walshken:staff-navigation",search);
+  return()=>{document.removeEventListener("click",click);window.removeEventListener("walshken:staff-navigation",search);};
+ },[router]);
+ async function publish(stream:MediaStream,sessionId:string,attempt:number){
+  if(!mounted.current||sequence.current!==attempt){stopTracks(stream);return;}
+  const track=stream.getVideoTracks()[0];
+  if(!track||track.readyState==="ended"){stopTracks(stream);throw new Error("Choose an active screen or Walshken tab in the browser.");}
+  captureRef.current=stream;
+  track.addEventListener("ended",()=>{if(captureRef.current===stream)void stop();},{once:true});
+  let grant:{sessionId:string;publisherKey:string;serverUrl:string;token:string}|undefined;
+  let client:Room|undefined;
+  try{
+   grant=await api({action:"start",sessionId});
+   if(!grant||!grant.publisherKey)throw new Error("Screen-sharing authorization is unavailable. Refresh and try again.");
+   if(!mounted.current||sequence.current!==attempt){stopTracks(stream);void api(stopPayload(grant.sessionId,grant.publisherKey),false,true).catch(()=>{});return;}
+   client=new Room({adaptiveStream:true,dynacast:true});
+   const current:Publisher={sessionId:grant.sessionId,publisherKey:grant.publisherKey,stream,room:client,started:Date.now(),seenLive:false,checking:false};
+   publisher.current=current;
+   client.on(RoomEvent.Disconnected,()=>{if(publisher.current===current)void stop();});
+   await client.connect(grant.serverUrl,grant.token);
+   if(publisher.current!==current||sequence.current!==attempt)return;
+   await client.localParticipant.publishTrack(track,{source:Track.Source.ScreenShare});
+   if(publisher.current!==current||sequence.current!==attempt)return;
+   if(mounted.current){setSharing(true);setNotice("");}
+   const heartbeat=async()=>{
+    if(publisher.current!==current||current.checking)return;
+    current.checking=true;
+    try{
+     const response=await api({action:"publisher-heartbeat",sessionId:current.sessionId,publisherKey:current.publisherKey});
+     if(publisher.current!==current)return;
+     if(response.live){current.seenLive=true;if(mounted.current)setViewers(Array.isArray(response.viewers)?response.viewers:[]);}
+     else if(current.seenLive||Date.now()-current.started>30000){await stop();if(mounted.current)setError("The shared track is no longer live. Select Start sharing to choose it again.");}
+    }catch(e){if(publisher.current===current){await stop(true);if(mounted.current)setError(explain(e,"Sharing authorization ended."));}}
+    finally{current.checking=false;}
+   };
+   if(timer.current)clearInterval(timer.current);
+   timer.current=setInterval(()=>void heartbeat(),10000);
+   void heartbeat();void load();
+  }catch(e){
+   if(captureRef.current===stream){releaseLocal();}
+   else{stopTracks(stream);if(client)void client.disconnect().catch(()=>{});}
+   if(grant?.publisherKey)void api(stopPayload(grant.sessionId,grant.publisherKey)).catch(()=>{});
+   throw e;
+  }
+ }
+ function begin(){
+  if(busyRef.current||publisher.current)return null;
+  busyRef.current=true;setBusy(true);setError("");setNotice("");
+  return ++sequence.current;
+ }
+ function done(){busyRef.current=false;if(mounted.current)setBusy(false);}
  async function answer(decision:"Allowed"|"Denied",requestId?:string){
-  setBusy(true);setError("");try{
+  const attempt=begin();if(attempt===null)return;
+  // YES is the gesture that opens the browser chooser when a shift is active.
+  // Consent is saved first on the server; a local capture never gets a token
+  // unless the saved decision and active shift pass server authorization.
+  const chosen=decision==="Allowed"&&data?.workActive?chooseDisplay():null;
+  try{
    const result=await api(requestId?{action:"respond",requestId,decision,consentVersion:"work-tab-sharing-v2"}:{action:"consent",decision,consentVersion:"work-tab-sharing-v2"});
-   await load();if(result.ok&&decision==="Allowed")setError("Permission saved. Select Start sharing when you are ready to share a screen or Walshken tab.");
-  }catch(e){setError(e instanceof Error?e.message:"Permission could not be saved.");}finally{setBusy(false);}
+   if(chosen){
+    const capture=await chosen;
+    if(capture.stream)await publish(capture.stream,result.sessionId,attempt);
+    else if(mounted.current)setNotice("Consent saved. Browser sharing was not granted. Select Start sharing whenever you are ready.");
+   }else if(decision==="Allowed"&&mounted.current)setNotice("Consent saved. Clock in or finish your break before starting browser sharing.");
+  }catch(e){
+   if(chosen)void chosen.then(result=>stopTracks(result.stream));
+   if(mounted.current)setError(explain(e,"Permission could not be saved or sharing could not start."));
+  }finally{done();if(mounted.current)await load();}
  }
  async function start(){
-  if(!data?.own?.id||data.own.decision!=="Allowed")return;
-  setBusy(true);setError("");let capture:MediaStream|null=null;let client:Room|null=null;
+  if(!data?.own?.id||data.own.decision!=="Allowed"||!data.workActive||data.pending)return;
+  const attempt=begin();if(attempt===null)return;
   try{
-   capture=await navigator.mediaDevices.getDisplayMedia({video:{frameRate:15},audio:false});
-   const track=capture.getVideoTracks()[0];if(!track)throw new Error("Choose a screen or Walshken tab in the browser.");
-   const grant=await api({action:"start",sessionId:data.own.id});
-   client=new Room({adaptiveStream:true,dynacast:true});client.on(RoomEvent.Disconnected,()=>setSharing(false));
-   await client.connect(grant.serverUrl,grant.token);await client.localParticipant.publishTrack(track,{source:Track.Source.ScreenShare});
-   roomRef.current=client;trackRef.current=track;sessionRef.current=data.own.id;setRoom(client);setSharing(true);
-   track.addEventListener("ended",()=>void stop(),{once:true});
-   if(timer.current)clearInterval(timer.current);
-   timer.current=setInterval(()=>{const sid=sessionRef.current;if(sid)void api({action:"publisher-heartbeat",sessionId:sid}).then(x=>{if(!x.live)void stop();else setViewers(Array.isArray(x.viewers)?x.viewers:[]);}).catch(()=>void stop());},10000);
-   await load();
-  }catch(e){capture?.getTracks().forEach(t=>t.stop());await client?.disconnect();setError(e instanceof Error?e.message:"Screen sharing could not start.");}
-  finally{setBusy(false);}
+   const capture=await chooseDisplay();
+   if(capture.stream)await publish(capture.stream,data.own.id,attempt);
+   else if(mounted.current)setError(capture.error);
+  }catch(e){if(mounted.current)setError(explain(e,"Screen sharing could not start."));}
+  finally{done();if(mounted.current)await load();}
  }
- async function stop(){
-  const sid=sessionRef.current;if(timer.current)clearInterval(timer.current);timer.current=null;
-  if(trackRef.current){trackRef.current.onended=null;trackRef.current.stop();trackRef.current=null;}
-  await roomRef.current?.disconnect();roomRef.current=null;setRoom(null);setSharing(false);setViewers([]);
-  if(sid)try{await api({action:"stop",sessionId:sid});}catch(e){setError(e instanceof Error?e.message:"Stop request failed.");}
-  sessionRef.current=null;await load();
+ async function revoke(){
+  if(busyRef.current)return;busyRef.current=true;setBusy(true);setError("");setNotice("");
+  const previous=releaseLocal();
+  try{await api({action:"revoke"});}
+  catch(e){if(previous)void api(stopPayload(previous.sessionId,previous.publisherKey)).catch(()=>{});if(mounted.current)setError(explain(e,"Permission could not be revoked. Local capture has stopped."));}
+  finally{done();if(mounted.current)await load();}
  }
- async function revoke(){setBusy(true);try{if(sharing)await stop();await api({action:"revoke"});await load();}catch(e){setError(e instanceof Error?e.message:"Permission could not be revoked.");}finally{setBusy(false);}}
  const own=data?.own,pending=data?.pending;
- if(!data)return null;
- return <>
-  {pending&&!sharing&&<p role="status">Optional sharing request from {pending.requesterLabel}. You may decline.</p>}
-  {(!own||pending)&&!sharing&&<ConsentDialog onAnswer={(d,r)=>void answer(d,r)} busy={busy} pending={pending?.id??null}/>}
-  {own?.decision==="Allowed"&&!sharing&&<aside className="screen-share-status" role="status"><span>Screen sharing is authorized for this shift.</span><button className="btn btn-blue btn-small" disabled={busy||!data.workActive||Boolean(pending)} onClick={()=>void start()}>Start sharing</button><button className="btn btn-outline btn-small" disabled={busy} onClick={()=>void revoke()}>Revoke permission</button></aside>}
-  {sharing&&<aside className="screen-share-status" role="status"><span>Screen sharing is active. Your browser's sharing indicator is visible. {viewers.length?"Viewing: "+viewers.join(", "):"Checking connected viewers."}</span><button className="btn btn-danger btn-small" onClick={()=>void stop()}>Stop sharing</button><button className="btn btn-outline btn-small" disabled={busy} onClick={()=>void revoke()}>Revoke permission</button></aside>}
-  {error&&<p role="alert" className="form-error">{error}</p>}
- </>;
+ if(!data&&!error)return null;
+ return <div className="persistent-screen-sharing">
+  {data&&(!own||pending)&&!sharing&&<ConsentDialog onAnswer={(d,r)=>void answer(d,r)} busy={busy} pending={pending?.id??null}/>}
+  {data&&own?.decision==="Allowed"&&!sharing&&<aside className="screen-share-status" role="status"><span>{data.workActive?"Screen sharing is authorized for this shift.":"Consent saved. Clock in or finish your break to share."}{pending?" An optional request is pending.":""}</span><div className="screen-share-buttons"><button className="btn btn-blue btn-small" disabled={busy||!data.workActive||Boolean(pending)} onClick={()=>void start()}>Start sharing</button><button className="btn btn-outline btn-small" disabled={busy} onClick={()=>void revoke()}>Revoke permission</button></div></aside>}
+  {sharing&&<aside className="screen-share-status screen-share-live" role="status"><span><strong>Screen sharing is active.</strong> {viewers.length?"Viewing: "+viewers.join(", "):"Authorized viewers can join."} Sharing stays active as you navigate Walshken.</span><div className="screen-share-buttons"><button className="btn btn-danger btn-small" onClick={()=>void stop()}>Stop sharing</button><button className="btn btn-outline btn-small" disabled={busy} onClick={()=>void revoke()}>Revoke permission</button></div></aside>}
+  {(notice||error)&&<aside className="screen-share-message" role={error?"alert":"status"}>{error||notice}<button type="button" className="btn btn-outline btn-small" aria-label="Dismiss sharing message" onClick={()=>{setNotice("");setError("");}}>Dismiss</button></aside>}
+ </div>;
 }
 export function ScreenSharingWorkspace({actor}:{actor:{id:string;name:string;role:string}}){
- const [data,setData]=useState<Snapshot|null>(null),[error,setError]=useState(""),[busy,setBusy]=useState(false),[reason,setReason]=useState(""),[selected,setSelected]=useState(""),[room,setRoom]=useState<Room|null>(null),[viewerId,setViewerId]=useState<string|null>(null),[viewerVideo,setViewerVideo]=useState<HTMLVideoElement|null>(null);
+ const [data,setData]=useState<Snapshot|null>(null),[error,setError]=useState(""),[busy,setBusy]=useState(false),[reason,setReason]=useState(""),[selected,setSelected]=useState(""),[room,setRoom]=useState<Room|null>(null),[viewerId,setViewerId]=useState<string|null>(null);
+ const [history,setHistory]=useState<{kind:string;rows:any[]}|null>(null);
  const roomRef=useRef<Room|null>(null),videoRef=useRef<HTMLVideoElement>(null),viewerTimer=useRef<ReturnType<typeof setInterval>|null>(null);
+ const viewerLease=useRef<string|null>(null),viewerBusy=useRef(false);
  const load=useCallback(async()=>{try{setData(await api(undefined,true));}catch(e){setError(e instanceof Error?e.message:"Unable to load monitoring dashboard.");}},[]);
- useEffect(()=>{void load();const t=setInterval(()=>void load(),12000);return()=>{clearInterval(t);if(viewerTimer.current)clearInterval(viewerTimer.current);void roomRef.current?.disconnect();};},[load]);
+ useEffect(()=>{void load();const t=setInterval(()=>void load(),12000);return()=>{clearInterval(t);if(viewerTimer.current)clearInterval(viewerTimer.current);const lease=viewerLease.current;viewerLease.current=null;if(lease)void api({action:"leave-viewer",viewerId:lease},false,true).catch(()=>{});void roomRef.current?.disconnect();};},[load]);
+ useEffect(()=>{
+  if(!room||!videoRef.current)return;
+  const node=videoRef.current;
+  const attach=(track:RemoteTrack)=>{if(track.kind===Track.Kind.Video&&track.source===Track.Source.ScreenShare)track.attach(node);};
+  const detach=(track:RemoteTrack)=>track.detach(node);
+  room.on(RoomEvent.TrackSubscribed,attach);room.on(RoomEvent.TrackUnsubscribed,detach);
+  // A track can already be subscribed before React mounts the video element.
+  for(const participant of room.remoteParticipants.values())for(const publication of participant.videoTrackPublications.values())if(publication.track)attach(publication.track);
+  return()=>{room.off(RoomEvent.TrackSubscribed,attach);room.off(RoomEvent.TrackUnsubscribed,detach);for(const participant of room.remoteParticipants.values())for(const publication of participant.videoTrackPublications.values())if(publication.track)detach(publication.track);};
+ },[room]);
  async function act(body:Record<string,unknown>){setBusy(true);setError("");try{const result=await api(body);await load();return result;}catch(e){setError(e instanceof Error?e.message:"Request failed.");}finally{setBusy(false);}}
- async function view(sessionId:string){
-  const grant=await act({action:"join",sessionId});if(!grant)return;
-  const client=new Room({adaptiveStream:true,dynacast:true});client.on(RoomEvent.TrackSubscribed,track=>{if(track.kind===Track.Kind.Video&&videoRef.current)track.attach(videoRef.current);});client.on(RoomEvent.TrackUnsubscribed,track=>track.detach());client.on(RoomEvent.Disconnected,()=>setRoom(null));
-  try{await client.connect(grant.serverUrl,grant.token);roomRef.current=client;setRoom(client);setViewerId(grant.viewerId);
-   if(viewerTimer.current)clearInterval(viewerTimer.current);
-   viewerTimer.current=setInterval(()=>{if(grant.viewerId)void api({action:"viewer-heartbeat",viewerId:grant.viewerId}).catch(()=>{void client.disconnect();setRoom(null);});},15000);
-  }catch(e){await client.disconnect();setError(e instanceof Error?e.message:"Unable to connect to LiveKit.");}
+ async function leave(){
+  if(viewerTimer.current)clearInterval(viewerTimer.current);viewerTimer.current=null;
+  const lease=viewerLease.current;viewerLease.current=null;const previous=roomRef.current;roomRef.current=null;setRoom(null);setViewerId(null);
+  if(previous)await previous.disconnect().catch(()=>{});
+  if(lease)await api({action:"leave-viewer",viewerId:lease}).catch(()=>{});
+  await load();
  }
- async function leave(){if(viewerTimer.current)clearInterval(viewerTimer.current);viewerTimer.current=null;if(viewerId)await act({action:"leave-viewer",viewerId});await roomRef.current?.disconnect();roomRef.current=null;setRoom(null);setViewerId(null);}
+ async function view(sessionId:string){
+  if(viewerBusy.current)return;viewerBusy.current=true;
+  let client:Room|undefined;
+  try{
+   if(roomRef.current)await leave();
+   const grant=await act({action:"join",sessionId});if(!grant)return;
+   viewerLease.current=grant.viewerId;
+   client=new Room({adaptiveStream:true,dynacast:true});roomRef.current=client;
+   const connected=client;
+   connected.on(RoomEvent.Disconnected,()=>{if(roomRef.current===connected)void leave();});
+   await connected.connect(grant.serverUrl,grant.token);
+   if(roomRef.current!==connected)return;
+   setRoom(connected);setViewerId(grant.viewerId);
+   if(viewerTimer.current)clearInterval(viewerTimer.current);
+   viewerTimer.current=setInterval(()=>{if(viewerLease.current===grant.viewerId)void api({action:"viewer-heartbeat",viewerId:grant.viewerId}).catch(()=>{if(roomRef.current===connected)void leave();});},10000);
+  }catch(e){await leave();setError(explain(e,"Unable to connect to LiveKit."));}
+  finally{viewerBusy.current=false;}
+ }
+ async function endShare(sessionId:string){if(!window.confirm("End this active employee-approved sharing session? The employee can explicitly start a new share if consent remains valid."))return;const result=await act({action:"end-share",sessionId});if(result?.ok&&roomRef.current)await leave();}
+ async function showHistory(kind:"audit"|"request-history"){if(!selected)return;const result=await act({action:kind,employee:selected});if(result)setHistory({kind,rows:result.rows??[]});}
  async function requestAgain(e:FormEvent){e.preventDefault();if(!selected)return;await act({action:"request-again",employee:selected,reason});setReason("");}
  async function ownerGrant(e:FormEvent<HTMLFormElement>){e.preventDefault();const form=e.currentTarget,v=new FormData(form);await act({action:"grant",viewer:String(v.get("viewer")),kind:String(v.get("kind")),active:v.get("active")==="on",reason:String(v.get("reason")),password:String(v.get("password")),code:String(v.get("code")),confirmed:true});form.reset();}
  const manager=data?.canManage;
- return <main className="workspace-main" style={{maxWidth:1120,margin:"0 auto"}}><header className="workspace-title"><div><h1>Employee screen sharing</h1><p>Only employee-approved, active browser sharing sessions can be viewed.</p></div><a href="/staff/attendance" className="btn btn-outline">Attendance</a></header>
+ return <main className="workspace-main" style={{maxWidth:1120,margin:"0 auto"}}><header className="workspace-title"><div><h1>Employee screen sharing</h1><p>Only employee-approved, active browser sharing sessions can be viewed.</p></div><div className="row-actions"><Link href="/staff" prefetch={false} className="btn btn-outline">Overview</Link><Link href="/staff/attendance" prefetch={false} className="btn btn-outline">Attendance</Link></div></header>
  {error&&<p role="alert" className="form-error">{error}</p>}
- {data&&!manager&&actor.role==="employee"&&<ScreenShareConsentPrompt/>}
- {manager&&<section className="staff-panel"><h2>Team permission status</h2><form className="action-form" onSubmit={requestAgain}><label>Employee<select value={selected} onChange={e=>setSelected(e.target.value)}><option value="">Choose employee</option>{data?.team?.map(p=><option key={p.employeeId} value={p.employeeId}>{p.name} · {p.session?.status??"No decision"} · {p.signedIn?"Online":"Offline"}</option>)}</select></label><label>Reason<input value={reason} onChange={e=>setReason(e.target.value)} minLength={12} maxLength={240} required/></label><button className="btn btn-blue" disabled={busy||!selected}>Request Permission Again</button></form>
- <div className="table-scroll"><table className="staff-table"><thead><tr><th>Employee</th><th>Daily decision</th><th>Session</th><th>Action</th></tr></thead><tbody>{data?.team?.map(p=><tr key={p.employeeId}><td>{p.name} · {p.employeeNo}</td><td>{p.session?.decision??"Not answered"}</td><td>{p.session?.status??"—"}</td><td>{p.session?.live?<button className="btn btn-outline btn-small" onClick={()=>void view(p.session.id)}>View live screen</button>:p.requestPending?"Request pending":"—"}</td></tr>)}</tbody></table></div></section>}
+ {data&&!manager&&actor.role==="employee"&&<p className="form-note">Use the persistent screen-sharing controls to choose, stop or revoke your current work-tab share.</p>}
+ {manager&&<section className="staff-panel"><h2>Team permission status</h2><form className="action-form" onSubmit={requestAgain}><label>Employee<select value={selected} onChange={e=>{setSelected(e.target.value);setHistory(null);}}><option value="">Choose employee</option>{data?.team?.map(p=><option key={p.employeeId} value={p.employeeId}>{p.name} · {p.session?.status??"No decision"} · {p.signedIn?"Online":"Offline"}</option>)}</select></label><label>Reason<input value={reason} onChange={e=>setReason(e.target.value)} minLength={12} maxLength={240} required/></label><button className="btn btn-blue" disabled={busy||!selected}>Request Permission Again</button><button type="button" className="btn btn-outline" disabled={busy||!selected} onClick={()=>void showHistory("request-history")}>Request history</button><button type="button" className="btn btn-outline" disabled={busy||!selected} onClick={()=>void showHistory("audit")}>Audit history</button></form>
+ <div className="table-scroll"><table className="staff-table"><thead><tr><th>Employee</th><th>Daily decision</th><th>Session</th><th>Action</th></tr></thead><tbody>{data?.team?.map(p=><tr key={p.employeeId}><td>{p.name} · {p.employeeNo}</td><td>{p.session?.decision??"Not answered"}</td><td>{p.session?.status??"—"}</td><td>{p.session?.live?<div className="row-actions"><button className="btn btn-outline btn-small" disabled={busy} onClick={()=>void view(p.session.id)}>View live screen</button><button className="btn btn-outline btn-small" disabled={busy} onClick={()=>void endShare(p.session.id)}>End sharing</button></div>:p.requestPending?"Request pending":"—"}</td></tr>)}</tbody></table></div></section>}
+ {history&&<section className="staff-panel"><h2>{history.kind==="audit"?"Monitoring audit history":"Permission request history"}</h2>{history.rows.length?<div className="table-scroll"><table className="staff-table"><thead><tr><th>Time</th><th>Action</th><th>Administrator</th><th>Session</th></tr></thead><tbody>{history.rows.map(row=><tr key={row.id}><td>{new Date(row.created_at).toLocaleString()}</td><td>{row.event??row.status}</td><td>{row.actor_name??row.requester_name??"—"}</td><td>{row.session_id??"—"}</td></tr>)}</tbody></table></div>:<p>No records yet.</p>}</section>}
  {(data?.alerts?.length??0)>0&&data&&<section className="staff-panel"><h2>Screen-sharing alerts</h2>{data.alerts.map(n=><p key={n.id}>{n.title}: {n.body} <button className="btn btn-outline btn-small" onClick={()=>void act({action:"ack-alert",id:n.id})}>Mark read</button></p>)}</section>}
  {room&&<section className="staff-panel"><h2>Live shared work tab</h2><video ref={videoRef} autoPlay playsInline style={{width:"100%",maxHeight:650,background:"#111"}}/><button className="btn btn-outline" onClick={()=>void leave()}>Close viewer</button></section>}
  {data?.owner&&<section className="staff-panel"><h2>Owner-only monitoring access</h2><p>Grant monitoring authority only to a separately appointed Super Admin. Your Owner password and fresh MFA code are required.</p><form className="action-form" onSubmit={ownerGrant}><label>Administrator<select name="viewer" required><option value="">Choose administrator</option>{data.candidates.map(p=><option key={p.id} value={p.id}>{p.name} · {p.employee_no} · {p.role}</option>)}</select></label><input type="hidden" name="kind" value="it"/><label><input type="checkbox" name="active"/> Active IT Super Admin grant</label><label>Reason<input name="reason" minLength={12} required/></label><label>Owner password<input type="password" name="password" autoComplete="current-password" required/></label><label>Fresh MFA code<input name="code" inputMode="numeric" pattern="[0-9]{6}" required/></label><label><input type="checkbox" name="confirm" required/> I authorize this change</label><button className="btn btn-blue" disabled={busy}>Save IT access</button></form></section>}

@@ -13,7 +13,7 @@ import { staffIdentityEnabled } from "@/lib/walshken/staff-identity-policy";
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Staff workspace", robots: { index: false, follow: false }, manifest: "/staff/manifest.webmanifest" };
 
-export default async function Staff({ params }: { params: Promise<{ section?: string[] }> }) {
+export default async function Staff({ params,searchParams }: { params: Promise<{ section?: string[] }>;searchParams:Promise<Record<string,string|string[]|undefined>> }) {
   const {section:parts}=await params;
   if(parts&&parts.length>1) notFound();
   const section=parts?.[0]??"dashboard";
@@ -47,7 +47,9 @@ export default async function Staff({ params }: { params: Promise<{ section?: st
   if(enrollmentRequired && section!=="profile") redirect("/staff/profile");
   if(!canOpen(actor,section)) redirect("/staff");
   const allowed = enrollmentRequired ? ["profile"] : valid.filter((item)=>canOpen(actor,item));
-  return <Workspace section={section} allowed={allowed} actor={{
+  // Preserve the existing per-page data initialization on soft navigation, while the staff layout retains its live capture.
+  const navigationKey=section+":"+JSON.stringify(await searchParams);
+  return <Workspace key={navigationKey} section={section} allowed={allowed} actor={{
     id:actor.id,name:actor.name,role:actor.role,timeZone:actor.time_zone,employeeNo:actor.employee_no,customRoleName:actor.customRoleName,staffChatPresence:process.env.WALSHKEN_STAFF_CHAT_REALTIME_ENABLED==="1",instantCalls:process.env.WALSHKEN_STAFF_INSTANT_CALLS==="1",
   }}/>;
 }

@@ -129,7 +129,8 @@ export function WorkspaceSearch({ entries, section, href, onClose }: {
               }
               if (event.key === "Enter") {
                 event.preventDefault();
-                window.location.assign(matches[selection].href);
+                const target=matches[selection].href;
+                if(window.dispatchEvent(new CustomEvent("walshken:staff-navigation",{detail:target,cancelable:true})))window.location.assign(target);else onClose();
               }
             }}/>
         </label>
