@@ -231,8 +231,8 @@ export async function rotateReviewedRosterCredentials(request:Request,db:Db,acto
     for(let i=0;i<ordered.length;i++){
       const row=ordered[i],employeeNo=newIds[i],password=newRosterPassword(usedPasswords),stamp=now();
       const hash=await passwordHash(password);
-      const changed=await run(tx,"UPDATE employees SET employee_no=?,updated_at=? WHERE id=? AND org_id=? AND employee_no=?",
-        employeeNo,stamp,row.id,orgId,row.employee_no);
+      const changed=await run(tx,"UPDATE employees SET employee_no=? WHERE id=? AND org_id=? AND employee_no=?",
+        employeeNo,row.id,orgId,row.employee_no);
       if(changed.count!==1)fail(409,"An employee ID changed during rotation. All changes were rolled back.");
       const saved=await run(tx,"UPDATE credentials SET password_hash=?,updated_at=?,temporary_password_expires_at=NULL WHERE employee_id=?",
         hash,stamp,row.id);
