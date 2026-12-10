@@ -176,7 +176,7 @@ export async function provisionReviewedRoster(request: Request, db: Db, actor: A
       }
       const signOutHeaders=new Headers(headers);
       signOutHeaders.set("cookie",sessionCookie+"="+token);
-      await endSession(new Request(signInUrl,{headers:signOutHeaders}),tx,signed);
+      await endSession(new Request(signInUrl,{headers:signOutHeaders}),tx,verifiedActor);
       if(await actorFor(tx,token)) fail(409,"A verification session could not be closed; no credentials were committed.");
       await audit(tx,actor,"Initial password sign-in verified; verification session closed","employee",account.id).run();
     }
@@ -244,7 +244,7 @@ export async function rotateReviewedRosterCredentials(request:Request,db:Db,acto
       const signed=await actorFor(tx,token);
       if(result.status!==200||!token||!signed||signed.id!==row.id||signed.role!==row.role)
         fail(409,"A real login verification failed. All 42 changes were rolled back.");
-      if(!signed)fail(409,"The verification login did not create an authenticated staff session.");
+      const verifiedActor=signed??fail(409,"The verification login did not create an authenticated staff session.");
       const signOutHeaders=new Headers(headers);
       signOutHeaders.set("cookie",sessionCookie+"="+token);
       await endSession(new Request(signInUrl,{headers:signOutHeaders}),tx,signed);
