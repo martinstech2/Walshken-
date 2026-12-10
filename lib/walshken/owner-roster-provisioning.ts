@@ -244,6 +244,7 @@ export async function rotateReviewedRosterCredentials(request:Request,db:Db,acto
       const signed=await actorFor(tx,token);
       if(result.status!==200||!token||!signed||signed.id!==row.id||signed.role!==row.role)
         fail(409,"A real login verification failed. All 42 changes were rolled back.");
+      if(!signed)fail(409,"The verification login did not create an authenticated staff session.");
       const signOutHeaders=new Headers(headers);
       signOutHeaders.set("cookie",sessionCookie+"="+token);
       await endSession(new Request(signInUrl,{headers:signOutHeaders}),tx,signed);
