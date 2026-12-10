@@ -45,7 +45,8 @@ export async function login(request: Request, action: string, data: Record<strin
     try {
       await throttle(db, `login-ip:${ip}`, 240, 300_000);
       await throttle(db, accountThrottle, 6, 300_000);
-      const actor = await one<StaffCredential>(db, `SELECT e.*,c.password_hash,to_jsonb(c)->>'temporary_password_expires_at' AS temporary_password_expires_at
+      const actor = await one<StaffCredential>(db, `SELECT e.*,c.password_hash,to_jsonb(c)->>'temporary_password_expires_at' AS temporary_password_expires_at,
+        EXISTS (SELECT 1 FROM staff_it_super_admin_members it WHERE it.org_id=e.org_id AND it.employee_id=e.id AND it.role_key='IT_SUPER_ADMIN' AND it.active) AS it_super_admin
         FROM employees e JOIN credentials c ON c.employee_id=e.id WHERE e.org_id=? AND e.${identifierColumn}=?`, orgId, mailbox);
       employeeId = actor?.id;
       if (identity && actor) await throttle(db, `staff-credential:${actor.id}`, 10, 300_000);
@@ -56,7 +57,7 @@ export async function login(request: Request, action: string, data: Record<strin
         if (actor.temporary_password_expires_at <= now()) return fail(401, "This temporary password expired. Ask your administrator to issue a new one.");
         return json({ passwordChangeRequired: true }, 428);
       }
-      if (identity && protectedStaffRole(actor.role) && (typeof data.mfaCode !== "string" || !data.mfaCode.trim()) &&
+      if (identity && protectedStaffRole(actor.role) && !actor.it_super_admin && (typeof data.mfaCode !== "string" || !data.mfaCode.trim()) &&
         await one(db,"SELECT employee_id FROM staff_mfa WHERE employee_id=? AND confirmed_at IS NOT NULL",actor.id)) {
         return json({ authenticatorRequired: true }, 428);
       }
