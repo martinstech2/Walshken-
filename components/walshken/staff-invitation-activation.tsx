@@ -86,14 +86,14 @@ export function StaffInvitationActivation({ ready }: { ready: boolean }) {
             <input name="username" type="hidden" autoComplete="username" value={claim.email}/>
             <div className="auth-password"><label htmlFor="staff-activation-password">New password
               <input id="staff-activation-password" name="password" type={showPassword ? "text" : "password"} required
-                minLength={12} maxLength={160} autoComplete="new-password" aria-describedby="staff-activation-password-help"/>
+                minLength={6} maxLength={160} autoComplete="new-password" aria-describedby="staff-activation-password-help"/>
             </label>
               <button type="button" className="auth-reveal" aria-controls="staff-activation-password"
                 aria-label={showPassword ? "Hide password" : "Show password"}
                 onClick={() => setShowPassword(visible => !visible)}>{showPassword ? "Hide" : "Show"}</button>
             </div>
-            <p className="form-note" id="staff-activation-password-help">Use at least 12 characters.</p>
-            <label>Confirm new password<input name="confirmPassword" type="password" required minLength={12} maxLength={160} autoComplete="new-password"/></label>
+            <p className="form-note" id="staff-activation-password-help">The server checks the password policy for this account. Original roster accounts use exactly 6 alphanumeric characters.</p>
+            <label>Confirm new password<input name="confirmPassword" type="password" required minLength={6} maxLength={160} autoComplete="new-password"/></label>
             {error && <p className="form-error" role="alert"><Icon name="alert" size={16}/>{error}</p>}
             <button className="btn btn-blue" disabled={pending}>{pending ? "Activating…" : "Activate staff access"} <Icon name="right" size={16}/></button>
           </form>
