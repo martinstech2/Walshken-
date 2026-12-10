@@ -29,6 +29,7 @@ export async function staffDirectoryPeople(db: Db, actor: Actor, query: string, 
     ) department
     WHERE e.org_id=? AND e.status='Active' AND e.employment_status<>'Ended' AND e.role<>'guest'
       AND (${peers.sql}) ${governed ? `AND (${visibleInCommunicationDirectory()})` : ""}
+      ${process.env.WALSHKEN_IT_SUPER_ADMIN_ENABLED==="1"&&!canSuper(actor)?"AND NOT EXISTS (SELECT 1 FROM staff_it_super_admin_members it WHERE it.org_id=e.org_id AND it.employee_id=e.id AND it.role_key='IT_SUPER_ADMIN' AND it.active)":""}
       AND (?='' OR e.id=?)
       AND (?='' OR strpos(lower(concat_ws(' ',e.name,e.title,department.names,
         CASE WHEN ${showIdentifier} THEN e.employee_no ELSE NULL END)),lower(?))>0

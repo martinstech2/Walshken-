@@ -38,6 +38,7 @@ import { directoryCanMessage, staffDirectoryAvatar, staffDirectoryPeople } from 
 const known = new Set<string>([...staffNav.flatMap((group)=>group.items.map((item)=>item[0])),...adminNav.map((item)=>item[0])]);
 export function canOpen(actor:Actor,section:string){
   if(!staffSectionAllowed(actor,section))return false;
+  if(section==="screen-sharing")return process.env.WALSHKEN_SCREEN_SHARING_ENABLED==="1"&&staffIdentityEnabled()&&actor.role!=="guest"&&staffFeatureAllowed(actor,"attendance","view");
   if(section==="client-casework")return clientPortalEnabled()&&actor.role!=="guest";
   if(section==="privacy")return enterpriseEnabled()&&actor.role!=="guest";
   if(section==="governance") return staffReadinessEnabled() && canSuper(actor);
