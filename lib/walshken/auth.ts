@@ -134,8 +134,6 @@ export async function login(request: Request, action: string, data: Record<strin
   const invite = await one<{ id: string; employee_id: string }>(db, `SELECT i.id,i.employee_id FROM invitations i JOIN employees e ON e.id=i.employee_id
     WHERE i.code_hash=? AND i.consumed_at IS NULL AND i.expires_at>? AND e.org_id=? AND e.${identifierColumn}=? AND e.status='Active' AND e.employment_status<>'Ended'`, codeHash, now(), orgId, mailbox);
   if (!invite) return fail(403, "The invitation is invalid or has expired.");
-  assertNewPasswordPolicy(password,await rosterPasswordAccount(db,invite.employee_id));
-  const hash = await passwordHash(password);
   const consumed = now();
   await db.transaction(async (tx) => {
     const existing = await one<{pending:string|null}>(tx,"SELECT to_jsonb(c)->>'temporary_password_expires_at' AS pending FROM credentials c WHERE c.employee_id=? FOR UPDATE",invite.employee_id);
@@ -153,6 +151,8 @@ export async function login(request: Request, action: string, data: Record<strin
         consumed,invite.employee_id,orgId,invite.id);
       if (!verified.count) return fail(409,"This email invitation is unavailable. Ask your administrator to check the invitation status.");
     }
+    assertNewPasswordPolicy(password,await rosterPasswordAccount(tx,invite.employee_id));
+    const hash=await passwordHash(password);
     await run(tx,"UPDATE invitations SET consumed_at=? WHERE employee_id=? AND consumed_at IS NULL",consumed,invite.employee_id);
     await run(tx, `INSERT INTO credentials (employee_id,password_hash) VALUES (?,?)
       ON CONFLICT(employee_id) DO UPDATE SET password_hash=excluded.password_hash,updated_at=excluded.updated_at${identity || existing?.pending ? ",temporary_password_expires_at=NULL" : ""}`, invite.employee_id, hash);
