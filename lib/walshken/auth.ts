@@ -16,11 +16,20 @@ function staffIdentifier(value: unknown, identity: boolean) {
   return { input, username: true };
 }
 
-function newStaffPassword(current: string, data: Record<string, unknown>) {
-  const { newPassword, confirmPassword } = data;
-  if (typeof newPassword !== "string" || newPassword.length < 12 || newPassword.length > 160) return fail(400, "Use a new password between 12 and 160 characters.");
-  if (newPassword !== confirmPassword) return fail(400, "The new passwords must match.");
-  if (newPassword === current) return fail(400, "Choose a different password.");
+async function rosterPasswordAccount(db:Db,employeeId:string){
+  const row=await one<{role:string}>(db,"SELECT e.role FROM employees e JOIN staff_onboarding_roster r ON r.employee_id=e.id AND r.org_id=e.org_id WHERE e.id=? AND e.org_id=?",employeeId,orgId);
+  return Boolean(row&&["employee","admin"].includes(row.role));
+}
+function assertNewPasswordPolicy(password:string,shortRosterPassword:boolean){
+  if(shortRosterPassword){if(!/^[A-Za-z0-9]{6}$/.test(password))return fail(400,"Use exactly 6 alphanumeric characters for this roster account.");}
+  else if(password.length<12||password.length>160)return fail(400,"Use a password between 12 and 160 characters for this protected account.");
+}
+function newStaffPassword(current:string,data:Record<string,unknown>,shortRosterPassword:boolean){
+  const {newPassword,confirmPassword}=data;
+  if(typeof newPassword!=="string")return fail(400,"Enter a valid new password.");
+  assertNewPasswordPolicy(newPassword,shortRosterPassword);
+  if(newPassword!==confirmPassword)return fail(400,"The new passwords must match.");
+  if(newPassword===current)return fail(400,"Choose a different password.");
   return newPassword;
 }
 
@@ -56,7 +65,7 @@ export async function login(request: Request, action: string, data: Record<strin
       if (actor.temporary_password_expires_at) {
         if (!identity) return fail(401,"Ask your administrator to reset your staff access.");
         if (actor.temporary_password_expires_at <= now()) return fail(401, "This temporary password expired. Ask your administrator to issue a new one.");
-        return json({ passwordChangeRequired: true }, 428);
+        return json({passwordChangeRequired:true,passwordPolicy:await rosterPasswordAccount(db,actor.id)?"six-alphanumeric":"standard"},428);
       }
       if (identity && staffMfaChallengeApplies(actor) && (typeof data.mfaCode !== "string" || !data.mfaCode.trim()) &&
         await one(db,"SELECT employee_id FROM staff_mfa WHERE employee_id=? AND confirmed_at IS NOT NULL",actor.id)) {
@@ -71,7 +80,7 @@ export async function login(request: Request, action: string, data: Record<strin
   await throttle(db, `login-ip:${ip}`, 240, 300_000);
   await throttle(db, accountThrottle, 6, 300_000);
 
-  if (password.length < 12) return fail(400, "Use a password with at least 12 characters.");
+  if(action==="bootstrap"&&password.length<12)return fail(400,"Use a password with at least 12 characters.");
   const code = str(data.code, "setup code", 180);
   if (action === "bootstrap") {
     if (!setupAllowed() || mailbox !== process.env.WALSHKEN_ADMIN_EMAIL?.trim().toLowerCase() || !await codeMatches(code, process.env.WALSHKEN_SETUP_CODE!)) {
@@ -102,6 +111,7 @@ export async function login(request: Request, action: string, data: Record<strin
     const prior = await one<Actor>(db,`SELECT * FROM employees WHERE org_id=? AND ${identifierColumn}=? AND status='Active' AND employment_status<>'Ended'`,orgId,mailbox);
     if (!prior) return fail(403,invalidRecovery);
     if (identity) await throttle(db, `staff-credential:${prior.id}`, 10, 300_000);
+    assertNewPasswordPolicy(password,await rosterPasswordAccount(db,prior.id));
     const hash = await passwordHash(password);
     const at = now();
     await db.transaction(async (tx) => {
@@ -122,6 +132,7 @@ export async function login(request: Request, action: string, data: Record<strin
   const invite = await one<{ id: string; employee_id: string }>(db, `SELECT i.id,i.employee_id FROM invitations i JOIN employees e ON e.id=i.employee_id
     WHERE i.code_hash=? AND i.consumed_at IS NULL AND i.expires_at>? AND e.org_id=? AND e.${identifierColumn}=? AND e.status='Active' AND e.employment_status<>'Ended'`, codeHash, now(), orgId, mailbox);
   if (!invite) return fail(403, "The invitation is invalid or has expired.");
+  assertNewPasswordPolicy(password,await rosterPasswordAccount(db,invite.employee_id));
   const hash = await passwordHash(password);
   const consumed = now();
   await db.transaction(async (tx) => {
@@ -153,7 +164,8 @@ export async function login(request: Request, action: string, data: Record<strin
 
 async function replaceTemporaryPassword(db: Db, actor: StaffCredential, current: string, data: Record<string, unknown>) {
   if (!actor.temporary_password_expires_at || actor.temporary_password_expires_at <= now()) return fail(401, "Use a valid temporary password issued by your administrator.");
-  const changed = await passwordHash(newStaffPassword(current, data));
+  const shortRosterPassword=await rosterPasswordAccount(db,actor.id);
+  const changed = await passwordHash(newStaffPassword(current,data,shortRosterPassword));
   await db.transaction(async tx => {
     const credential = await one<{ password_hash: string; temporary_password_expires_at: string | null }>(tx,
       "SELECT password_hash,temporary_password_expires_at FROM credentials WHERE employee_id=? FOR UPDATE", actor.id);
@@ -175,7 +187,8 @@ export async function changePassword(request: Request, db: Db, actor: Actor, dat
   if (typeof currentPassword !== "string" || !currentPassword || currentPassword.length > 160) {
     return fail(400, "Enter your current password.");
   }
-  const newPassword = newStaffPassword(currentPassword, data);
+  const shortRosterPassword=await rosterPasswordAccount(db,actor.id);
+  const newPassword = newStaffPassword(currentPassword,data,shortRosterPassword);
 
   await throttle(db, `password-change:${actor.id}`, 6, 300_000);
   const changed = await passwordHash(newPassword);
