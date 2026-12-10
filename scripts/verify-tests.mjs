@@ -29,6 +29,7 @@ const suites = {
   "staff-identity": ["tests/verify-staff.mjs", { WALSHKEN_TEST_STAFF_IDENTITY: "1" }],
   "employee-onboarding": ["tests/verify-employee-onboarding.mjs"],
   "owner-roster-provisioning": ["tests/verify-owner-roster-provisioning.mjs"],
+  "roster-credential-rotation": ["tests/verify-roster-credential-rotation.mjs"],
   "employee-roster-import": ["tests/verify-employee-roster-import.mjs"],
   "staff-search": ["tests/verify-staff-search.mjs"],
   "management-teams": ["tests/verify-staff.mjs", { WALSHKEN_TEST_MANAGEMENT_TEAMS: "1" }],
