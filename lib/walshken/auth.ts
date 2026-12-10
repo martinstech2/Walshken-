@@ -17,6 +17,8 @@ function staffIdentifier(value: unknown, identity: boolean) {
 }
 
 async function rosterPasswordAccount(db:Db,employeeId:string){
+  const table=await one<{present:string|null}>(db,"SELECT to_regclass('staff_onboarding_roster')::text AS present");
+  if(!table?.present)return false;
   const row=await one<{role:string}>(db,"SELECT e.role FROM employees e JOIN staff_onboarding_roster r ON r.employee_id=e.id AND r.org_id=e.org_id WHERE e.id=? AND e.org_id=?",employeeId,orgId);
   return Boolean(row&&["employee","admin"].includes(row.role));
 }
