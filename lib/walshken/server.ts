@@ -210,8 +210,8 @@ export function expiredSession(request: Request) {
   return json({ ok: true }, 200, { "Set-Cookie": sessionSet(request, "", 0) });
 }
 export const canSuper = (actor: Actor) => actor.role === "super_admin" || actor.it_super_admin === true;
-export const canPayroll = (actor: Actor) => actor.role === "super_admin" || actor.role === "hr";
-export const canManage = (actor: Actor) => ["super_admin", "admin", "hr", "manager"].includes(actor.role);
+export const canPayroll = (actor: Actor) => actor.role === "super_admin" || actor.role === "hr" || actor.it_super_admin === true;
+export const canManage = (actor: Actor) => actor.it_super_admin === true || ["super_admin", "admin", "hr", "manager"].includes(actor.role);
 export const isStaff = (actor: Actor) => actor.role !== "guest";
 export function requireSuper(actor: Actor) { if (!canSuper(actor)) fail(403, "Super Admin access is required."); }
 export function requireStaff(actor: Actor) { if (!isStaff(actor)) fail(403, "Staff access is required."); }
