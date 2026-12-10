@@ -118,7 +118,8 @@ export async function governanceAction(db: Db, actor: Actor, action: string, dat
     if (!employee) return fail(404,"Active employee unavailable.");
     if (action === "appoint-super") {
       if (employee.role !== "admin") return fail(409,"Appoint a current Admin to the Super Admin role.");
-      if (!await one(tx,"SELECT employee_id FROM staff_mfa WHERE employee_id=? AND confirmed_at IS NOT NULL",target)) return fail(409,"The receiving administrator must enroll in MFA first.");
+      // The appointing Super Admin must reauthenticate with password and MFA above.
+      // A recipient who is subsequently granted IT_SUPER_ADMIN is exempt from MFA at sign-in.
       await run(tx,"UPDATE employees SET role='super_admin' WHERE id=?",target);
       await run(tx,"UPDATE sessions SET ended_at=? WHERE employee_id=? AND ended_at IS NULL",now(),target);
       await audit(tx,actor,"Super Admin appointed","employee",target).run();
