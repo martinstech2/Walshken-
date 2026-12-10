@@ -5,7 +5,7 @@ import { verifyStaffMfa } from "./staff-mfa";
 import { passwordHash, passwordMatches } from "./passwords";
 import { divisions, homepage } from "./catalog";
 import { type Actor, type Db, audit, database, digest, email, expiredSession, fail, id, issueSession, json, notify, now, one, orgId, run, stmt, str, throttle } from "./server";
-import { loginUsernamePattern, protectedStaffRole, staffIdentityEnabled } from "./staff-identity-policy";
+import { loginUsernamePattern, staffIdentityEnabled, staffMfaChallengeApplies } from "./staff-identity-policy";
 
 type StaffCredential = Actor & { password_hash: string; temporary_password_expires_at?: string | null };
 
@@ -58,7 +58,7 @@ export async function login(request: Request, action: string, data: Record<strin
         if (actor.temporary_password_expires_at <= now()) return fail(401, "This temporary password expired. Ask your administrator to issue a new one.");
         return json({ passwordChangeRequired: true }, 428);
       }
-      if (identity && protectedStaffRole(actor.role) && !actor.it_super_admin && (typeof data.mfaCode !== "string" || !data.mfaCode.trim()) &&
+      if (identity && staffMfaChallengeApplies(actor) && (typeof data.mfaCode !== "string" || !data.mfaCode.trim()) &&
         await one(db,"SELECT employee_id FROM staff_mfa WHERE employee_id=? AND confirmed_at IS NOT NULL",actor.id)) {
         return json({ authenticatorRequired: true }, 428);
       }

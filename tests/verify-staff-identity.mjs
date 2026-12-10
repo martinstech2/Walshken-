@@ -144,6 +144,55 @@ export async function verifyStaffIdentity({request,admin,adminMfa,enroll,db,secr
   const session=await db.prepare("SELECT mfa_verified_at FROM sessions WHERE employee_id=? AND ended_at IS NULL",[employeeRow.id]).first();
   assert.ok(session.mfa_verified_at);
 
+  // Test the production opt-in policy with the exact HTTP authentication routes.
+  process.env.WALSHKEN_OPTIONAL_ADMIN_MFA_ENABLED="1";
+  try {
+    await resetLimits();
+    const ownerProfile=await request("view/profile",200,admin);
+    assert.equal(ownerProfile.mfaRequired,true);
+    assert.equal(ownerProfile.mfaAvailable,true);
+    await request("mfa/disable",409,admin,{password:admin.password});
+    const optional=account("optional-admin@walshken.test");
+    const username="optional-admin";
+    const {code}=await request("employees/add",201,admin,{name:"Optional MFA Admin",email:optional.email,username,employeeNo:"OPTIONAL-ADMIN",role:"admin"});
+    await request("session/activate",200,optional,{identifier:optional.email,password:optional.password,code});
+    await login(optional,200);
+    const profile=await request("view/profile",200,optional);
+    assert.equal(profile.mfaRequired,false);
+    assert.equal(profile.mfaAvailable,true);
+    assert.equal(Boolean(profile.enrollmentOnly),false);
+    assert.equal(Boolean(profile.row.mfa_enabled),false);
+    await request("view/dashboard",200,optional);
+    await request("session/login",200,optional,{identifier:username,password:optional.password});
+    const candidate=(await request("view/employees?q=OPTIONAL-ADMIN",200,admin)).rows[0];
+    // Voluntary enrollment must invalidate old password-only sessions and require a factor.
+    await resetLimits();
+    const factor=await enroll(optional);
+    assert.equal((await request("view/profile",200,optional)).row.mfa_enabled,1);
+    await request("session/login",428,null,{identifier:username,password:optional.password});
+    await request("mfa/disable",200,optional,{password:optional.password,code:factor.recoveryCodes[0]});
+    await request("view/profile",401,optional);
+    assert.equal((await db.prepare("SELECT count(*)::int AS n FROM staff_recovery_codes WHERE employee_id=?",[candidate.id]).first()).n,0);
+    await resetLimits();
+    await request("session/login",200,optional,{identifier:username,password:optional.password});
+    await request("view/dashboard",200,optional);
+    // Owner approval still needs a fresh factor; the receiving Super Admin need not enroll.
+    await request("governance/appoint-super",401,admin,{employee:candidate.id,password:admin.password});
+    await request("governance/appoint-super",200,admin,{employee:candidate.id,password:admin.password,code:adminMfa.recoveryCodes[1]});
+    await request("view/profile",401,optional);
+    await resetLimits();
+    await login(optional,200);
+    const superProfile=await request("view/profile",200,optional);
+    assert.equal(superProfile.row.role,"super_admin");
+    assert.equal(superProfile.mfaRequired,false);
+    assert.equal(superProfile.mfaAvailable,true);
+    await request("session/login",200,optional,{identifier:username,password:optional.password});
+    await request("view/employees",200,optional);
+    // Lower staff roles do not inherit administrative permissions or MFA-policy changes.
+    await request("mfa/setup",403,mailbox,{password:mailbox.password});
+    console.log("PASS opt-in Admin and Super Admin email/username password-only sign-in, optional authenticator enrollment and removal, factor enforcement, recovery-code cleanup, session revocation, and protected Owner approval");
+  } finally {delete process.env.WALSHKEN_OPTIONAL_ADMIN_MFA_ENABLED;}
+  await resetLimits();
   const nonExisting=account("nonexisting-user");
   for(let n=0;n<6;n++) await request("session/login",401,nonExisting,{identifier:n%2?nonExisting.email.toUpperCase():nonExisting.email,password:nonExisting.password});
   await login(nonExisting,429);

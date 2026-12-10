@@ -1,9 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { passwordMatches } from "./passwords";
-import { audit, decryptSettings, digest, encryptSettings, expiredSession, fail, json, now, one, run, staffMfaRequired, throttle, type Actor, type Db } from "./server";
+import { audit, decryptSettings, digest, encryptSettings, expiredSession, fail, json, now, one, run, staffMfaAvailable, staffMfaRequired, throttle, type Actor, type Db } from "./server";
 
 import { authenticatorSetupKey as base32, matchingAuthenticatorStep as matchingStep } from "./totp";
-import { staffIdentityEnabled } from "./staff-identity-policy";
 
 const keyLabel = (employee: string) => `staff-mfa:${employee}`;
 
@@ -28,7 +27,7 @@ export async function verifyStaffMfa(db: Db, employee: string, code: unknown, re
 }
 
 export async function staffMfaAction(request: Request, db: Db, actor: Actor, action: string, data: Record<string, unknown>) {
-  if (staffIdentityEnabled() && !staffMfaRequired(actor)) return fail(403, "Authenticator setup is available for Admin and Super Admin accounts.");
+  if (!staffMfaAvailable(actor)) return fail(403, "Authenticator setup is available for eligible staff accounts.");
   await throttle(db, `staff-mfa:${actor.id}`, 8, 300_000);
   const password = typeof data.password === "string" ? data.password : "";
   if (!password || password.length > 160) fail(400, "Enter your current password.");
@@ -71,6 +70,7 @@ export async function staffMfaAction(request: Request, db: Db, actor: Actor, act
       if (staffMfaRequired(actor)) return fail(409, "Your workspace requires an authenticator.");
       await verifyStaffMfa(tx, actor.id, data.code, true);
       await run(tx, "DELETE FROM staff_mfa WHERE employee_id=?", actor.id);
+      await run(tx, "DELETE FROM staff_recovery_codes WHERE employee_id=?", actor.id);
       await run(tx, "UPDATE sessions SET ended_at=? WHERE employee_id=? AND ended_at IS NULL", now(), actor.id);
       await audit(tx, actor, "Authenticator disabled", "identity", actor.id).run();
       return expiredSession(request);

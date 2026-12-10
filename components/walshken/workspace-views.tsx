@@ -69,7 +69,7 @@ export type ViewData = {clientBilling?:boolean;staffIdentity?:boolean;
   messageDocumentsEnabled?:boolean;
   groups?:string[]; departments?:RecordRow[]; canForwardMessages?:boolean; messageChanges?:string;
   memberManagement?:string; pendingGroups?:RecordRow[]; removedGroups?:RecordRow[]; communicationPolicy?:RecordRow;
-  enrollmentOnly?:boolean; mfaRequired?:boolean; compensation?:RecordRow|null;
+  enrollmentOnly?:boolean; mfaRequired?:boolean; mfaAvailable?:boolean; compensation?:RecordRow|null;
   active?:RecordRow|null; drafts?:number; provider?:boolean; secureStorage?:boolean; encryptionMigrationReady?:boolean; catalog?:SiteCatalog;
 };
 export const manages=(actor:Viewer)=>["super_admin","admin","manager","hr"].includes(actor.role);
@@ -385,7 +385,7 @@ export function WorkspaceViews({section,actor,allowed,data,refresh,setQuery}:{se
           <div><dt>Effective from</dt><dd>{dateText(data.compensation.effective_on)}</dd></div>
         </dl>:<p className="form-note">No current compensation rate is recorded.</p>}
       </Panel>}
-      {(!data.staffIdentity||data.mfaRequired)&&<StaffSecurity enabled={Boolean(row.mfa_enabled)} required={Boolean(data.mfaRequired)}/>}
+      {(data.mfaAvailable??(!data.staffIdentity||data.mfaRequired))&&<StaffSecurity enabled={Boolean(row.mfa_enabled)} required={Boolean(data.mfaRequired)}/>}
       {data.privacyNotice&&<Panel title={String(data.privacyNotice.title)} note={`Published ${String(data.privacyNotice.created_at).slice(0,10)}`}>
         <p style={{whiteSpace:"pre-wrap"}}>{data.privacyNotice.body}</p>
         {data.privacyNotice.acknowledged_at?<p>Acknowledged on {String(data.privacyNotice.acknowledged_at).slice(0,10)}.</p>

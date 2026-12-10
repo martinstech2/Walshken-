@@ -4,7 +4,7 @@ import { databaseAtCapacity, workspaceDatabase, type Db } from "./database";
 export type { Db } from "./database";
 import type { SiteCatalog } from "./public-catalog";
 import { countries, divisions, homepage, type Role } from "./catalog";
-import { protectedStaffRole, staffIdentityEnabled } from "./staff-identity-policy";
+import { optionalAdminMfaEnabled, protectedStaffOwner, protectedStaffRole, staffIdentityEnabled, staffMfaChallengeApplies } from "./staff-identity-policy";
 
 export class AppError extends Error {
   constructor(public status: number, message: string) { super(message); }
@@ -18,9 +18,12 @@ export type Actor = {
   customRoleId?:string; customRoleName?:string; customRoleInactive?:boolean; privateContentPolicy?:boolean;
 };
 export const orgId = "walshken";
-export const staffMfaRequired = (actor: Pick<Actor, "role"> & Partial<Pick<Actor, "it_super_admin">>) =>
-  actor.it_super_admin === true ? false : staffIdentityEnabled()
+type StaffMfaPolicyActor = Pick<Actor,"role"> & Partial<Pick<Actor,"employee_no"|"it_super_admin">>;
+export const staffMfaRequired = (actor: StaffMfaPolicyActor) =>
+  optionalAdminMfaEnabled() ? protectedStaffOwner(actor) : actor.it_super_admin === true ? false : staffIdentityEnabled()
   ? protectedStaffRole(actor.role) : process.env.WALSHKEN_REQUIRE_STAFF_MFA === "1";
+export const staffMfaAvailable = (actor:StaffMfaPolicyActor) => !staffIdentityEnabled() ||
+  (protectedStaffRole(actor.role) && (optionalAdminMfaEnabled() || actor.it_super_admin!==true));
 export const needsStaffMfa = (actor: Actor) => staffMfaRequired(actor) && !actor.mfa_enabled;
 export const sessionCookie = "walshken_session";
 export const now = () => new Date().toISOString();
@@ -147,7 +150,7 @@ export async function actorFor(db: Db, token: string): Promise<Actor | null> {
       THEN 1 ELSE 0 END AS mfa_enabled
     FROM employees e JOIN sessions s ON s.employee_id=e.id
     WHERE e.status='Active' AND e.employment_status<>'Ended' AND s.id=? AND s.ended_at IS NULL AND s.expires_at>?`, await digest(token), now());
-  if (identity && actor && protectedStaffRole(actor.role) && actor.mfa_enabled && !actor.mfa_verified_at && !actor.it_super_admin) return null;
+  if (identity && actor && staffMfaChallengeApplies(actor) && actor.mfa_enabled && !actor.mfa_verified_at) return null;
   return actor ? staffActorWithAccess(db, actor) : null;
 }
 export async function staffActorWithAccess(db: Db, actor: Actor): Promise<Actor> {
@@ -182,15 +185,15 @@ export async function issueSession(request: Request, db: Db, actor: Actor, passw
       "SELECT password_hash,to_jsonb(c)->>'temporary_password_expires_at' AS temporary_password_expires_at FROM credentials c WHERE employee_id=? FOR UPDATE", actor.id);
     if (credential?.password_hash !== passwordHash || credential.temporary_password_expires_at) return fail(401, "Sign in with your current password.");
     const itEnabled = process.env.WALSHKEN_IT_SUPER_ADMIN_ENABLED === "1";
-    const active = await one<Pick<Actor, "role"> & {it_super_admin?: boolean}>(tx,
-      `SELECT e.role, ${itEnabled ? "EXISTS (SELECT 1 FROM staff_it_super_admin_members it WHERE it.org_id=e.org_id AND it.employee_id=e.id AND it.role_key='IT_SUPER_ADMIN' AND it.active)" : "FALSE"} AS it_super_admin
+    const active = await one<Pick<Actor, "role"|"employee_no"> & {it_super_admin?: boolean}>(tx,
+      `SELECT e.role,e.employee_no, ${itEnabled ? "EXISTS (SELECT 1 FROM staff_it_super_admin_members it WHERE it.org_id=e.org_id AND it.employee_id=e.id AND it.role_key='IT_SUPER_ADMIN' AND it.active)" : "FALSE"} AS it_super_admin
        FROM employees e WHERE e.id=? AND e.org_id=? AND e.status='Active' AND e.employment_status<>'Ended'
        AND e.email IS NOT DISTINCT FROM ?${identity ? " AND e.login_username IS NOT DISTINCT FROM ?" : ""} FOR UPDATE OF e`,
       actor.id, actor.org_id, actor.email, ...(identity ? [actor.login_username ?? null] : []));
     if (!active || active.role !== actor.role) return fail(401, "Sign in with your current staff identity.");
-    const itSuperAdmin = active.it_super_admin === true;
-    const verified = verify && (!identity || (protectedStaffRole(active.role) && !itSuperAdmin)) ? await verify(tx) : false;
-    if (identity && protectedStaffRole(active.role) && !itSuperAdmin && !verified && await one(tx,
+    const challengeApplies=staffMfaChallengeApplies(active);
+    const verified = verify && (!identity || challengeApplies) ? await verify(tx) : false;
+    if (identity && challengeApplies && !verified && await one(tx,
       "SELECT employee_id FROM staff_mfa WHERE employee_id=? AND confirmed_at IS NOT NULL", actor.id)) {
       return fail(401, "Enter your authenticator or recovery code.");
     }
