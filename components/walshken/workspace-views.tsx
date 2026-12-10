@@ -394,8 +394,8 @@ export function WorkspaceViews({section,actor,allowed,data,refresh,setQuery}:{se
       <Panel title="Change password" note="Saving a new password signs you out on every device.">
         <ActionForm path="session/password" fields={[
           {name:"currentPassword",label:"Current password",type:"password",required:true,max:160,autoComplete:"current-password"},
-          {name:"newPassword",label:"New password",type:"password",required:true,min:12,max:160},
-          {name:"confirmPassword",label:"Confirm new password",type:"password",required:true,min:12,max:160},
+          {name:"newPassword",label:data.shortPasswordAllowed?"New password (6 alphanumeric characters)":"New password",type:"password",required:true,min:data.shortPasswordAllowed?6:12,max:data.shortPasswordAllowed?6:160,pattern:data.shortPasswordAllowed?"[A-Za-z0-9]{6}":undefined},
+          {name:"confirmPassword",label:"Confirm new password",type:"password",required:true,min:data.shortPasswordAllowed?6:12,max:data.shortPasswordAllowed?6:160,pattern:data.shortPasswordAllowed?"[A-Za-z0-9]{6}":undefined},
         ]} submit="Update password" onDone={() => window.location.assign("/staff")}/>
       </Panel>
       <Panel title="Recent sessions" action={<Quick path="session/close-others" refresh={refresh}>Sign out other devices</Quick>}><Table rows={data.sessions??[]} columns={[dateColumn("created_at","Started",true,actor.timeZone),dateColumn("ended_at","Ended",true,actor.timeZone),dateColumn("expires_at","Expires",true,actor.timeZone),column("agent","Device information")]}/></Panel></>;
