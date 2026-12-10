@@ -61,8 +61,9 @@ try {
   const setup=await staffMfaAction(request,db,pending,"setup",{password:admin[4]});
   const {setupKey}=await setup.json();
   const secret=decode32(setupKey);
-  const step=Math.floor(Date.now()/30000);
-  const confirmed=await staffMfaAction(request,db,pending,"confirm",{password:admin[4],code:otp(secret,step-1)});
+  // Generate in the current TOTP window; the verifier also accepts the previous
+  // window if the 30-second boundary passes before it processes the request.
+  const confirmed=await staffMfaAction(request,db,pending,"confirm",{password:admin[4],code:otp(secret,Math.floor(Date.now()/30000))});
   assert.equal(confirmed.status,200);
   assert.equal((await ownerProvisioningStatus(db,owner)).canAppoint,false);
   const verified=await login(request,"login",{identifier:"super-admin",password:admin[4],mfaCode:otp(secret)},db);
