@@ -22,7 +22,7 @@ type Person=Actor & {mfa_enabled:number};
 type Work={id:string;starts_at:string;shift_end:string|null};
 type ViewLease={id:string;session_id:string;actor_id:string;auth_session_id:string;provider_identity:string;lease_expires_at:string;ended_at:string|null};
 const enabled=()=>{if(!screenSharingEnabled())return fail(404,"Work-tab sharing is unavailable.");};
-const entitled=(ctx:ScreenContext)=>!!ctx.auth.mfa_verified_at&&!!ctx.actor.mfa_enabled&&["admin","super_admin","manager"].includes(ctx.actor.role);
+const entitled=(ctx:ScreenContext)=>ctx.actor.it_super_admin===true||!!ctx.auth.mfa_verified_at&&!!ctx.actor.mfa_enabled&&["admin","super_admin","manager"].includes(ctx.actor.role);
 const isOwner=(ctx:ScreenContext)=>entitled(ctx)&&ctx.actor.role==="super_admin"&&ctx.actor.employee_no===ownerNumber;
 export async function screenContext(db:Db,request:Request):Promise<ScreenContext>{
  enabled();
@@ -149,9 +149,9 @@ async function changeGrant(db:Db,ctx:ScreenContext,data:Record<string,unknown>){
   if(!current||!await passwordMatches(password,current.password_hash))return fail(401,"Owner reauthentication failed.");
   await verifyStaffMfa(tx,a.id,code,true);
   const recipient=await person(tx,target);
-  if(!recipient||!recipient.mfa_enabled)return fail(409,"The receiving administrator must be active and enrolled in MFA.");
+  if(!recipient||(kind!=="it"&&!recipient.mfa_enabled))return fail(409,"The receiving administrator must be active and eligible for this grant.");
   if(kind==="it"){
-   if(recipient.role!=="super_admin")return fail(409,"Use a separately appointed Super Admin with MFA.");
+   if(recipient.role!=="super_admin")return fail(409,"Use a separately appointed Super Admin account for the IT entitlement.");
    await run(tx,"INSERT INTO staff_it_super_admin_members(employee_id,org_id,role_key,active,changed_by,changed_at) VALUES(?,?,'IT_SUPER_ADMIN',?,?,now()) ON CONFLICT(employee_id) DO UPDATE SET active=EXCLUDED.active,changed_by=EXCLUDED.changed_by,changed_at=now()",target,org,active,a.id);
    await log(tx,a,target,null,active?"IT_SUPER_ADMIN granted":"IT_SUPER_ADMIN revoked",{reason});
   }else{
