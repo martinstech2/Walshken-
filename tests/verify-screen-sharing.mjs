@@ -35,9 +35,10 @@ try{
  assert.equal((await q("SELECT count(*)::int n FROM staff_screen_share_alerts WHERE recipient_id='admin' AND employee_id='employee2'").first()).n,1);
  await q("UPDATE staff_screen_share_sessions SET decision_at=now()-interval '2 minutes' WHERE employee_id='employee2'").run();
  const req=await screenSharingAction(db,ctx(people[1]),"request-again",{employee:"employee2",reason:"Please share your work screen for technical support."});
+ assert.equal(req.ok,true);
  const inbox=await screenSharingAction(db,ctx(employee2),"status",{});
- assert.equal(inbox.pending.id,req.requestId);
- const accepted=await screenSharingAction(db,ctx(employee2),"respond",{requestId:req.requestId,decision:"Allowed",consentVersion:screenConsentVersion});
+ assert.equal(inbox.pending.reason,"Please share your work screen for technical support.");
+ const accepted=await screenSharingAction(db,ctx(employee2),"respond",{requestId:inbox.pending.id,decision:"Allowed",consentVersion:screenConsentVersion});
  assert.equal(accepted.decision,"Allowed");
  assert.equal((await q("SELECT count(*)::int n FROM staff_screen_share_audit").first()).n>=5,true);
  await assert.rejects(()=>screenSharingAction(db,ctx(people[4]),"request-again",{employee:"employee2",reason:"Unauthorized request must fail."}),{status:403});
