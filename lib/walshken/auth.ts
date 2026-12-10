@@ -45,8 +45,9 @@ export async function login(request: Request, action: string, data: Record<strin
     try {
       await throttle(db, `login-ip:${ip}`, 240, 300_000);
       await throttle(db, accountThrottle, 6, 300_000);
+      const itEnabled = process.env.WALSHKEN_IT_SUPER_ADMIN_ENABLED === "1";
       const actor = await one<StaffCredential>(db, `SELECT e.*,c.password_hash,to_jsonb(c)->>'temporary_password_expires_at' AS temporary_password_expires_at,
-        EXISTS (SELECT 1 FROM staff_it_super_admin_members it WHERE it.org_id=e.org_id AND it.employee_id=e.id AND it.role_key='IT_SUPER_ADMIN' AND it.active) AS it_super_admin
+        ${itEnabled ? "EXISTS (SELECT 1 FROM staff_it_super_admin_members it WHERE it.org_id=e.org_id AND it.employee_id=e.id AND it.role_key='IT_SUPER_ADMIN' AND it.active)" : "FALSE"} AS it_super_admin
         FROM employees e JOIN credentials c ON c.employee_id=e.id WHERE e.org_id=? AND e.${identifierColumn}=?`, orgId, mailbox);
       employeeId = actor?.id;
       if (identity && actor) await throttle(db, `staff-credential:${actor.id}`, 10, 300_000);
