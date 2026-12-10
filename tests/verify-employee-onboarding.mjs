@@ -131,7 +131,7 @@ assert.equal((await callback(signature)).status, 200);
 assert.equal((await callback(signature)).status, 200);
 assert.equal((await lookup()).get("employee-one").deliveryStatus, "Delivered");
 
-const password = randomBytes(18).toString("base64url");
+const password = "A7K29P";
 const access = (action, body) => workspacePost(new Request(site + "/api/workspace/session/" + action, {
   method: "POST", headers: { origin: site, "content-type": "application/json" }, body: JSON.stringify(body),
 }), { params: Promise.resolve({ parts: ["session", action] }) });
