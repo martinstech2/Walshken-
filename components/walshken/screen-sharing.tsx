@@ -62,7 +62,10 @@ export function ScreenShareConsentPrompt(){
   const navigate=(href:string)=>{
    if(!publisher.current&&!captureRef.current&&!busyRef.current)return false;
    const target=new URL(href,window.location.href);
-   if(target.origin!==window.location.origin||!/^\\/staff(?:\\/[a-z0-9-]+)?\\/?$/.test(target.pathname)||target.pathname.replace(/\\/$/,"")==="/staff/activate")return false;
+   const pathname=target.pathname.endsWith("/")?target.pathname.slice(0,-1):target.pathname;
+   const section=pathname.startsWith("/staff/")?pathname.slice("/staff/".length):"";
+   const internalStaffPage=pathname==="/staff"||(/^[a-z0-9-]+$/.test(section)&&section!=="activate");
+   if(target.origin!==window.location.origin||!internalStaffPage)return false;
    if(target.pathname===window.location.pathname&&target.search===window.location.search)return false;
    router.push(target.pathname+target.search+target.hash);return true;
   };
