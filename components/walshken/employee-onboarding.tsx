@@ -25,7 +25,7 @@ type Row = {
 };
 type Counts = { total: number; ready: number; accepted: number; delivered: number; failed: number; activated: number; held: number };
 type Batch = { startedAt: string; finishedAt: string | null; sent: number; failed: number; interrupted: boolean };
-type OwnerProvisioning = { rosterCount:number; installed:number; held:number; canIssue:boolean; dedicated:string; canAppoint:boolean };
+type OwnerProvisioning = { rosterCount:number; installed:number; held:number; canIssue:boolean; canRotate:boolean; dedicated:string; canAppoint:boolean };
 type Onboarding = {
   ownerProvisioning?: OwnerProvisioning | null;
   canSend: boolean;
@@ -54,12 +54,12 @@ function Badge({ children }: { children: ReactNode }) {
 }
 
 function OwnerProvisioningPanel({status,refresh,busy:parentBusy}:{status:OwnerProvisioning;refresh:()=>Promise<void>;busy:boolean}) {
-  const [action,setAction]=useState<"issue"|"appoint"|null>(null);
+  const [action,setAction]=useState<"issue"|"appoint"|"rotate"|null>(null);
   const [busy,setBusy]=useState(false);
   const [message,setMessage]=useState("");
   const [error,setError]=useState("");
   const pending=useRef(false);
-  const eligible=action==="issue"?status.canIssue:status.canAppoint;
+  const eligible=action==="issue"?status.canIssue:action==="rotate"?status.canRotate:status.canAppoint;
   async function submit(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if(pending.current||!action||!eligible||parentBusy) return;
@@ -69,7 +69,7 @@ function OwnerProvisioningPanel({status,refresh,busy:parentBusy}:{status:OwnerPr
     pending.current=true;setBusy(true);setError("");setMessage("");
     try {
       const response=await fetch("/api/workspace/employee-onboarding",{method:"POST",cache:"no-store",
-        headers:{"Content-Type":"application/json"},body:JSON.stringify({action:action==="issue"?"provision-reviewed-passwords":"appoint-dedicated-admin",
+        headers:{"Content-Type":"application/json"},body:JSON.stringify({action:action==="issue"?"provision-reviewed-passwords":action==="rotate"?"rotate-roster-credentials":"appoint-dedicated-admin",
           password:String(values.get("password")??""),code:String(values.get("code")??""),confirmed:true})});
       form.reset();
       if(!response.ok) {const body=await response.json().catch(()=>({}));throw new Error(body.error??"The operation did not complete.");}
@@ -79,7 +79,7 @@ function OwnerProvisioningPanel({status,refresh,busy:parentBusy}:{status:OwnerPr
         const anchor=document.createElement("a");anchor.href=url;anchor.download="Walshken-43-initial-credentials.csv";
         document.body.appendChild(anchor);anchor.click();anchor.remove();setTimeout(()=>URL.revokeObjectURL(url),30_000);
         setMessage("All 42 employee password sign-ins and the new Admin password sign-in passed. Keep the downloaded CSV private. If using the protected dedicated-account appointment workflow, enroll its authenticator and sign in with MFA before returning here.");
-      } else setMessage("Super Admin appointed. Sign in again as super-admin with its password and any enabled authenticator.");
+      } else if(action==="rotate"){ if(!response.headers.get("content-type")?.startsWith("text/csv"))throw new Error("The credential response was not a CSV."); const url=URL.createObjectURL(await response.blob()); const anchor=document.createElement("a"); anchor.href=url; anchor.download="Walshken-42-new-credentials.csv"; document.body.appendChild(anchor); anchor.click(); anchor.remove(); setTimeout(()=>URL.revokeObjectURL(url),30000); setMessage("All 42 roster accounts received new six-character IDs and passwords. Each password was checked through the real login flow. Existing sessions were closed. Keep the CSV private."); } else setMessage("Super Admin appointed. Sign in again as super-admin with its password and any enabled authenticator.");
       setAction(null);
     } catch(problem) {setError(problem instanceof Error?problem.message:"Provisioning did not complete.");}
     finally {form.reset();await refresh();pending.current=false;setBusy(false);}
@@ -89,13 +89,14 @@ function OwnerProvisioningPanel({status,refresh,busy:parentBusy}:{status:OwnerPr
     <p>{status.installed} of {status.rosterCount} employee passwords installed. {status.held} mailbox warnings retained. No invitations or emails are sent.</p>
     <div className="row-actions">
       <button type="button" className="btn btn-blue btn-small" disabled={busy||parentBusy||!status.canIssue} onClick={()=>setAction("issue")}>Provision 42 employees + dedicated Admin and download CSV</button>
+      <button type="button" className="btn btn-blue btn-small" disabled={busy||parentBusy||!status.canRotate} onClick={()=>setAction("rotate")}>Rotate 42 IDs and passwords</button>
       <button type="button" className="btn btn-outline btn-small" disabled={busy||parentBusy||!status.canAppoint} onClick={()=>setAction("appoint")}>Appoint dedicated Super Admin</button>
     </div>
     {status.dedicated==="mfa-pending"&&<p className="form-note">For this protected dedicated-account appointment, sign in as super-admin in a private browser window, enroll your authenticator and sign in again with MFA. Keep the recovery codes securely. Regular sign-in follows your workspace MFA policy.</p>}
     {status.dedicated==="mfa-enrolled"&&!status.canAppoint&&<p className="form-note">Complete a sign-in using the dedicated administrator's authenticator before appointment.</p>}
     {status.dedicated==="super-admin"&&<p className="form-success">Dedicated Super Admin appointed. Sign in with its password and any enabled authenticator.</p>}
     {action&&<form onSubmit={event=>void submit(event)} className={styles.confirmation}>
-      <p>{action==="issue"?"The operation only creates missing initial credentials for the exact reviewed roster and a new Admin. The CSV is delivered once; store it privately. The existing Owner is not changed.":"Confirm the separate, MFA-enrolled Admin's appointment to Super Admin."}</p>
+      <p>{action==="issue"?"The operation only creates missing initial credentials for the exact reviewed roster and a new Admin. The CSV is delivered once; store it privately. The existing Owner is not changed.":action==="rotate"?"This rotates exactly 42 original roster accounts: 41 employees plus the existing roster Admin. IDs become WAL001–WAL042 and passwords become unique six-character alphanumeric values. Owner, separate Super Admin and IT Super Admin are excluded. Previous sessions are revoked.":"Confirm the separate, MFA-enrolled Admin's appointment to Super Admin."}</p>
       <label>Current Owner password<input type="password" name="password" autoComplete="current-password" maxLength={160} required disabled={busy}/></label>
       <label>Fresh authenticator code<input name="code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} required disabled={busy}/></label>
       <label className="staff-check-field"><input type="checkbox" name="confirmed" required disabled={busy}/><span>I authorize this operation and will secure the credential download.</span></label>
