@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { adminNav, roleNames, staffNav, type Role } from "@/lib/walshken/catalog";
 import { Brand, Icon } from "./brand";
 import { api, initials } from "./ui";
@@ -9,7 +10,6 @@ import { AdminViews } from "./workspace-admin";
 import { WorkspaceSearch } from "./workspace-search";
 import { StaffNotificationBell } from "./staff-notifications";
 import { StaffIncomingCalls } from "./staff-incoming-calls";
-import { ScreenShareConsentPrompt } from "./screen-sharing";
 import { useStaffMessagePresence } from "./staff-message-stream";
 import "./staff-portal.css";
 
@@ -128,24 +128,23 @@ export function Workspace({section,allowed,actor}:{section:string;allowed:readon
       <nav ref={navList} className="staff-nav" aria-label="Workspace navigation">
         {groups.map(({title,items})=>{
           const visible=items.filter(([key])=>allowed.includes(key));
-          return visible.length>0&&<div className="staff-nav-group" key={title}><div className="nav-label">{title}</div>{visible.map(([key,name,icon])=><a key={key} href={href(key)} aria-current={section===key?"page":undefined} className={section===key?"active":""}><Icon name={icon} size={17}/><span>{name}</span></a>)}</div>;
+          return visible.length>0&&<div className="staff-nav-group" key={title}><div className="nav-label">{title}</div>{visible.map(([key,name,icon])=><Link key={key} href={href(key)} prefetch={false} aria-current={section===key?"page":undefined} className={section===key?"active":""}><Icon name={icon} size={17}/><span>{name}</span></Link>)}</div>;
         })}
       </nav>
-      <div className="staff-account"><a href={href("profile")} className="staff-account-profile"><span className="avatar" aria-hidden="true">{initials(actor.name)}</span><span><strong>{actor.name}</strong><small>{actor.customRoleName??roleNames[actor.role]}</small></span></a>
+      <div className="staff-account"><Link href={href("profile")} prefetch={false} className="staff-account-profile"><span className="avatar" aria-hidden="true">{initials(actor.name)}</span><span><strong>{actor.name}</strong><small>{actor.customRoleName??roleNames[actor.role]}</small></span></Link>
         <button className="icon-button" aria-label={signingOut?"Signing out":"Sign out"} title="Sign out" type="button" disabled={signingOut} onClick={logout}><Icon name="logout" size={17}/></button></div>
     </aside>
     <div className="workspace-body" inert={drawer||undefined}>
       <header className="workspace-bar"><div className="workspace-path"><button ref={menuButton} type="button" className="icon-button staff-menu" aria-label="Open workspace menu" aria-controls="staff-navigation" aria-expanded={drawer} onClick={()=>setDrawer(true)}><Icon name="menu"/></button>
-        {allowed.includes("dashboard")&&!isDashboard&&<><a href={href("dashboard")}>Workspace</a><Icon name="next" size={14}/></>}<strong>{nav?.[1]??"Overview"}</strong></div>
+        {allowed.includes("dashboard")&&!isDashboard&&<><Link href={href("dashboard")} prefetch={false}>Workspace</Link><Icon name="next" size={14}/></>}<strong>{nav?.[1]??"Overview"}</strong></div>
         <div className="workspace-utilities">
           {allowed.length>1&&<button className="workspace-search-button" type="button" aria-label="Search workspace" onClick={()=>setSearch(true)}><Icon name="search" size={17}/><span>Search workspace</span><kbd aria-hidden="true">⌘ / Ctrl K</kbd></button>}
           <a className="corporate-return" href="/">Corporate site <Icon name="external" size={14}/></a>
           {canNotify&&<StaffNotificationBell employeeId={actor.id}/>}
           {actor.instantCalls&&allowed.includes("calls")&&<StaffIncomingCalls/>}
-          {canProfile&&<a href={href("profile")} className="avatar avatar-small" aria-label="My profile" title="My profile">{initials(actor.name)}</a>}
+          {canProfile&&<Link href={href("profile")} prefetch={false} className="avatar avatar-small" aria-label="My profile" title="My profile">{initials(actor.name)}</Link>}
         </div></header>
       <main className="workspace-main" id="staff-main" tabIndex={-1}>
-        {actor.role==="employee"&&allowed.includes("screen-sharing")&&<ScreenShareConsentPrompt/>}
         {messaging ? <h1 className="sr-only">Messages</h1> : <div className="workspace-title"><div>
           <h1>{isDashboard?`Welcome, ${actor.name.trim().split(/\s+/)[0]}`:nav?.[1]}</h1>{notes[section]&&<p>{notes[section]}</p>}</div>
           {isDashboard&&<time className="workspace-date"><Icon name="calendar" size={16}/>{new Intl.DateTimeFormat("en-CA",{dateStyle:"full",timeZone:actor.timeZone}).format(new Date())}</time>}</div>}

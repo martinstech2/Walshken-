@@ -1,0 +1,16 @@
+/* Isolated persistent employee sharing controls; other portal styles unchanged. */
+.persistent-screen-sharing{position:relative;z-index:1000}
+.persistent-screen-sharing .screen-consent-backdrop{position:fixed;inset:0;background:rgba(15,23,42,.52);display:grid;place-items:center;padding:20px;z-index:1002}
+.persistent-screen-sharing .screen-consent-card{width:min(100%,440px);max-height:90vh;overflow:auto;background:#fff;color:#17263c;border:1px solid #dae4ef;border-radius:16px;padding:24px;box-shadow:0 18px 70px rgba(15,23,42,.24);display:grid;gap:12px}
+.persistent-screen-sharing .screen-consent-card h2,.persistent-screen-sharing .screen-consent-card p{margin:0}
+.persistent-screen-sharing .screen-consent-card details{font-size:13px;line-height:1.5}
+.persistent-screen-sharing .screen-consent-card details p{margin-top:8px}
+.persistent-screen-sharing .screen-consent-card .row-actions{display:flex;gap:10px}
+.persistent-screen-sharing .screen-consent-card .row-actions button{flex:1}
+.persistent-screen-sharing .screen-share-status,.persistent-screen-sharing .screen-share-message{position:fixed;z-index:1001;right:18px;bottom:18px;width:min(460px,calc(100vw - 36px));box-sizing:border-box;background:#fff;border:1px solid #dae4ef;border-radius:12px;padding:14px 16px;box-shadow:0 8px 30px rgba(15,23,42,.17);color:#17263c;font-size:13px;line-height:1.45;display:grid;gap:9px}
+.persistent-screen-sharing .screen-share-live{border-left:5px solid #c62828}
+.persistent-screen-sharing .screen-share-live strong{display:block;color:#a91f1f}
+.persistent-screen-sharing .screen-share-buttons{display:flex;flex-wrap:wrap;gap:8px}
+.persistent-screen-sharing .screen-share-message{bottom:155px;z-index:1000}
+.persistent-screen-sharing .screen-share-message button{justify-self:end}
+@media(max-width:560px){.persistent-screen-sharing .screen-share-status,.persistent-screen-sharing .screen-share-message{right:10px;width:calc(100vw - 20px);bottom:10px}.persistent-screen-sharing .screen-share-message{bottom:170px}}
