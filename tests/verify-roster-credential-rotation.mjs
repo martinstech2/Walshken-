@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {createHmac,randomBytes} from "node:crypto";
+import {withPinnedTime} from "./helpers/pinned-time.mjs";
 import {localRosterDatabase} from "../ops/import-employee-roster.mjs";
 import {passwordHash,passwordMatches} from "../lib/walshken/passwords.ts";
 import {encryptSettings,actorFor,cookieValue,sessionCookie} from "../lib/walshken/server.ts";
@@ -56,7 +57,7 @@ try{
   originals.push({id,name,email,username,role});
  }
  assert.equal((await ownerProvisioningStatus(db,owner)).canRotate,true);
- const csv=await rotateReviewedRosterCredentials(request,db,owner,{confirmed:true,password:ownerPassword,code:otp(ownerSecret)});
+ const csv=await withPinnedTime(Date.now(),()=>rotateReviewedRosterCredentials(request,db,owner,{confirmed:true,password:ownerPassword,code:otp(ownerSecret)}));
  const lines=csv.trim().split("\r\n");
  assert.equal(lines.length,43);
  const rows=lines.slice(1).map(parseCsvLine);

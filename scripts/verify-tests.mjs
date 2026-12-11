@@ -68,6 +68,9 @@ const runtimeKeys = new Set([
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => runtimeKeys.has(key)));
 env.NODE_ENV = "test";
 
+// Each suite runs in its own process and disposable database. Report every
+// failure, without allowing a failing test to pass the release gate.
+const failures = [];
 for (const name of selected) {
   const [file, flags = {}] = suites[name];
   console.log(`\nRunning ${name} with isolated test configuration`);
@@ -76,7 +79,11 @@ for (const name of selected) {
   });
   if (result.error || result.signal || result.status !== 0) {
     console.error(`Test suite failed: ${name}${result.signal ? ` (${result.signal})` : ""}`);
-    process.exit(result.status || 1);
+    failures.push(name);
   }
+}
+if (failures.length) {
+  console.error(`\nFAIL ${failures.length} of ${selected.length} isolated test suites: ${failures.join(", ")}`);
+  process.exit(1);
 }
 console.log(`\nPASS ${selected.length} isolated test suites`);

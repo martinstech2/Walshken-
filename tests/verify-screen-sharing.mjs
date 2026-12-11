@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
-import {randomBytes} from "node:crypto";
+import {createHmac,randomBytes} from "node:crypto";
+import {withPinnedTime} from "./helpers/pinned-time.mjs";
+import {passwordHash} from "../lib/walshken/passwords.ts";
+import {encryptSettings} from "../lib/walshken/server.ts";
 import {TokenVerifier} from "livekit-server-sdk";
 import {localRosterDatabase} from "../ops/import-employee-roster.mjs";
 import {screenSharingAction,screenConsentVersion} from "../lib/walshken/screen-sharing.ts";
 delete process.env.DATABASE_URL;
-Object.assign(process.env,{NODE_ENV:"test",VERCEL_ENV:"preview",WALSHKEN_STAFF_IDENTITY_ENABLED:"1",WALSHKEN_SCREEN_SHARING_ENABLED:"1",WALSHKEN_IT_SUPER_ADMIN_ENABLED:"1",WALSHKEN_WORK_DATASET:"preview"});
-const {db,close}=await localRosterDatabase(["ops/screen-sharing/install.sql","ops/screen-sharing/002-consent-lifecycle.sql"]);
+Object.assign(process.env,{NODE_ENV:"test",VERCEL_ENV:"preview",WALSHKEN_STAFF_IDENTITY_ENABLED:"1",WALSHKEN_SCREEN_SHARING_ENABLED:"1",WALSHKEN_IT_SUPER_ADMIN_ENABLED:"1",WALSHKEN_WORK_DATASET:"preview",WALSHKEN_OPTIONAL_ADMIN_MFA_ENABLED:"1",WALSHKEN_INTEGRATION_KEY_V2:randomBytes(32).toString("base64")});
+const {db,close}=await localRosterDatabase(["ops/screen-sharing/install.sql","ops/screen-sharing/002-consent-lifecycle.sql","ops/screen-sharing/003-admin-live-view.sql"]);
 const q=(sql,...args)=>db.prepare(sql,args);
 const people=[
 {id:"owner",employee_no:"WK-ADMIN-8D13CD95FE",role:"super_admin",name:"Owner",department_id:null,division_id:null,manager_id:null},
@@ -25,6 +28,22 @@ try{
  await q("INSERT INTO staff_it_super_admin_members(employee_id,org_id,role_key,active,changed_by) VALUES('it-admin','walshken','IT_SUPER_ADMIN',true,'owner')").run();
  const itContext={actor:{...actor(itAdmin),it_super_admin:true,mfa_enabled:0},auth:{...ctx(itAdmin).auth,mfa_verified_at:null}};
  const employeeContext=ctx(people[3]);
+ const ownerContext=ctx(people[0]),adminContext=ctx(people[1]);
+ const passwordOnlyAdmin={actor:{...adminContext.actor,mfa_enabled:0},auth:{...adminContext.auth,mfa_verified_at:null}};
+ const ownerPassword="Owner-"+randomBytes(20).toString("base64url"),ownerSecret=randomBytes(20);
+ await q("INSERT INTO credentials(employee_id,password_hash) VALUES('owner',?)",await passwordHash(ownerPassword)).run();
+ await q("INSERT INTO staff_mfa(employee_id,secret,setup_expires_at,confirmed_at,last_step) VALUES(?,?,?,?,?)","owner",await encryptSettings("staff-mfa:owner",{secret:ownerSecret.toString("base64")}),new Date(Date.now()+600000).toISOString(),new Date().toISOString(),0).run();
+ const setPolicy=async(active)=>{
+  const {last_step}=await q("SELECT last_step FROM staff_mfa WHERE employee_id='owner'").first();
+  const timestamp=Date.now(),step=Math.max(Math.floor(timestamp/30000)-1,Number(last_step)+1);
+  const b=Buffer.alloc(8);b.writeBigUInt64BE(BigInt(step));
+  const h=createHmac("sha1",ownerSecret).update(b).digest();
+  const code=String((h.readUInt32BE(h.at(-1)&15)&0x7fffffff)%1000000).padStart(6,"0");
+  return withPinnedTime(timestamp,()=>screenSharingAction(db,ownerContext,"set-admin-monitoring",{active,reason:"Reviewed Admin live monitoring policy.",password:ownerPassword,code,confirmed:true}));
+ };
+ assert.equal((await screenSharingAction(db,ownerContext,"dashboard",{})).canConfigureAdminMonitoring,true);
+ await assert.rejects(()=>screenSharingAction(db,adminContext,"set-admin-monitoring",{active:true}),{status:403});
+ await assert.rejects(()=>screenSharingAction(db,itContext,"set-admin-monitoring",{active:true}),{status:403});
  const allowed=await screenSharingAction(db,employeeContext,"consent",{decision:"Allowed",consentVersion:screenConsentVersion});
  assert.equal(allowed.decision,"Allowed");
  const status=await screenSharingAction(db,ctx(people[3]),"status",{});
@@ -32,6 +51,10 @@ try{
  const adminStatus=await screenSharingAction(db,ctx(people[1]),"dashboard",{});
  assert.equal(adminStatus.team.length,1);
  assert.equal(adminStatus.team[0].employeeId,"employee");
+ assert.equal(adminStatus.canManage,true);assert.equal(adminStatus.canViewLive,false);assert.equal(adminStatus.adminLiveMonitoringEnabled,false);
+ assert.equal(adminStatus.team[0].canViewMonitoring,false);
+ assert.equal((await screenSharingAction(db,passwordOnlyAdmin,"dashboard",{})).team[0].session.decision,"Allowed");
+ await assert.rejects(()=>screenSharingAction(db,adminContext,"audit",{employee:"employee"}),{status:403});
  const itStatus=await screenSharingAction(db,itContext,"dashboard",{});
  assert.equal(itStatus.it,true);assert.equal(itStatus.canManage,true);assert.equal(itStatus.team.length,2);
  await assert.rejects(()=>screenSharingAction(db,itContext,"grant",{kind:"it"}),{status:403});
@@ -62,7 +85,7 @@ try{
  assert.equal(employeeDenied.decision,"Denied");
  assert.equal((await q("SELECT count(*)::int n FROM staff_screen_share_alerts WHERE recipient_id='admin' AND employee_id='employee2'").first()).n,1);
  await q("UPDATE staff_screen_share_sessions SET decision_at=now()-interval '2 minutes' WHERE employee_id='employee2'").run();
- const req=await screenSharingAction(db,ctx(people[1]),"request-again",{employee:"employee2",reason:"Please share your work screen for technical support."});
+ const req=await screenSharingAction(db,passwordOnlyAdmin,"request-again",{employee:"employee2",reason:"Please share your work screen for technical support."});
  assert.equal(req.ok,true);
  const inbox=await screenSharingAction(db,ctx(employee2),"status",{});
  assert.equal(inbox.pending.reason,"Please share your work screen for technical support.");
@@ -107,6 +130,46 @@ try{
   const dashboard=await screenSharingAction(db,itContext,"dashboard",{});
   assert.equal(dashboard.team.find(x=>x.employeeId==="employee").session.live,true);
   await assert.rejects(()=>screenSharingAction(db,ctx(people[4]),"join",{sessionId:onShift.sessionId}),{status:403});
+  await assert.rejects(()=>screenSharingAction(db,adminContext,"join",{sessionId:onShift.sessionId}),{status:403});
+  await assert.rejects(()=>screenSharingAction(db,adminContext,"end-share",{sessionId:onShift.sessionId}),{status:403});
+  assert.equal((await screenSharingAction(db,adminContext,"dashboard",{})).team.find(x=>x.employeeId==="employee").session.live,false);
+  assert.equal((await setPolicy(true)).ok,true);
+  const enabled=await screenSharingAction(db,{...adminContext,auth:{...adminContext.auth,id:"new-admin-session"}},"dashboard",{});
+  assert.equal(enabled.adminLiveMonitoringEnabled,true);assert.equal(enabled.canViewLive,true);
+  assert.equal(enabled.team.find(x=>x.employeeId==="employee").canViewMonitoring,true);
+  assert.equal(enabled.team.find(x=>x.employeeId==="employee").session.live,true);
+  assert.equal(enabled.team.find(x=>x.employeeId==="employee2").session.decision,"Denied");
+  assert.equal((await screenSharingAction(db,passwordOnlyAdmin,"dashboard",{})).canManage,true);
+  await assert.rejects(()=>screenSharingAction(db,passwordOnlyAdmin,"join",{sessionId:onShift.sessionId}),{status:403});
+  await assert.rejects(()=>screenSharingAction(db,adminContext,"request-again",{employee:"other",reason:"An out of scope request must fail."}),{status:403});
+  await q("UPDATE staff_screen_share_sessions SET decision_at=now()-interval '2 minutes' WHERE employee_id='employee2'").run();
+  assert.equal((await screenSharingAction(db,adminContext,"request-again",{employee:"employee2",reason:"Optional work screen sharing request."})).ok,true);
+  const repeat=await screenSharingAction(db,ctx(employee2),"status",{});
+  await screenSharingAction(db,ctx(employee2),"respond",{requestId:repeat.pending.id,decision:"Denied",consentVersion:screenConsentVersion});
+  const adminJoined=await screenSharingAction(db,adminContext,"join",{sessionId:onShift.sessionId});
+  const adminClaims=await verifier.verify(adminJoined.token);
+  assert.equal(adminClaims.name,"Admin");assert.equal(adminClaims.video.canPublish,false);assert.equal(adminClaims.video.canSubscribe,true);
+  participants.get(roomName).push({identity:adminClaims.sub,name:adminClaims.name,sid:"PA_admin_viewer",tracks:[]});
+  assert.deepEqual((await screenSharingAction(db,employeeContext,"publisher-heartbeat",{sessionId:onShift.sessionId,publisherKey:grant.publisherKey})).viewers,["Admin"]);
+  assert.equal((await screenSharingAction(db,adminContext,"viewer-heartbeat",{viewerId:adminJoined.viewerId})).connected,true);
+  assert.equal((await setPolicy(false)).disconnectPending,0);
+  assert.equal(participants.get(roomName).some(p=>p.identity===adminClaims.sub),false);
+  assert.equal(rooms.has(roomName),true,"Disabling Admin access must not stop employee sharing");
+  await assert.rejects(()=>screenSharingAction(db,adminContext,"viewer-heartbeat",{viewerId:adminJoined.viewerId}),{status:403});
+  await assert.rejects(()=>screenSharingAction(db,adminContext,"join",{sessionId:onShift.sessionId}),{status:403});
+  await assert.rejects(()=>screenSharingAction(db,adminContext,"end-share",{sessionId:onShift.sessionId}),{status:403});
+  const disabled=await screenSharingAction(db,{...adminContext,auth:{...adminContext.auth,id:"another-admin-session"}},"dashboard",{});
+  assert.equal(disabled.canManage,true);assert.equal(disabled.canViewLive,false);assert.equal(disabled.adminLiveMonitoringEnabled,false);
+  assert.equal(disabled.team.find(x=>x.employeeId==="employee").canViewMonitoring,false);
+  assert.equal(disabled.team.find(x=>x.employeeId==="employee").session.decision,"Allowed");
+  assert.equal(disabled.team.find(x=>x.employeeId==="employee2").session.decision,"Denied");
+  await q("UPDATE staff_screen_share_sessions SET decision_at=now()-interval '2 minutes' WHERE employee_id='employee2'").run();
+  assert.equal((await screenSharingAction(db,passwordOnlyAdmin,"request-again",{employee:"employee2",reason:"Optional sharing follow-up after policy change."})).ok,true);
+  assert.ok((await screenSharingAction(db,passwordOnlyAdmin,"request-history",{employee:"employee2"})).rows.length>=2);
+  // A stale client that presents an ended viewer identity cannot remain connected.
+  participants.get(roomName).push({identity:adminClaims.sub,name:"Admin",sid:"PA_reconnect",tracks:[]});
+  assert.deepEqual((await screenSharingAction(db,employeeContext,"publisher-heartbeat",{sessionId:onShift.sessionId,publisherKey:grant.publisherKey})).viewers,[]);
+  assert.equal(participants.get(roomName).some(p=>p.identity===adminClaims.sub),false);
   const joined=await screenSharingAction(db,itContext,"join",{sessionId:onShift.sessionId});
   const viewerClaims=await verifier.verify(joined.token);assert.equal(viewerClaims.name,"Walshken IT");assert.equal(viewerClaims.video.canPublish,false);assert.equal(viewerClaims.video.canSubscribe,true);
   participants.get(roomName).push({identity:viewerClaims.sub,name:viewerClaims.name,sid:"PA_viewer",tracks:[]});
@@ -135,5 +198,8 @@ try{
  assert.doesNotMatch(workspace,/<ScreenShareConsentPrompt/);
  assert.match(workspace,/<Link key=\{key\} href=\{href\(key\)\}/);
  assert.match(publisherSource,/const chosen=decision==="Allowed"&&data\?\.workActive\?chooseDisplay\(\):null/);
- console.log("PASS isolated screen-sharing consent, denial, repeat requests, protected audits, shift-bound publisher/viewer provider contract, termination, stale-page protection and persistent navigation structure.");
+ assert.match(publisherSource,/p\.canViewMonitoring&&\(actor\.role==="admin"\|\|p\.session\?\.live\)/);
+ assert.match(publisherSource,/>View Monitoring<\/button>/);
+ assert.match(publisherSource,/data\?\.canConfigureAdminMonitoring&&/);
+ console.log("PASS isolated screen-sharing consent, denial, repeat requests, default-off Admin monitoring policy, MFA-authorized enable/disable, scoped joins, active-viewer revocation, cached participant removal, consent management in both states, protected audits, shift-bound provider contract and navigation.");
 }finally{await close();}
