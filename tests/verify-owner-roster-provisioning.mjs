@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {createHmac,randomBytes} from "node:crypto";
+import {withPinnedTime} from "./helpers/pinned-time.mjs";
 import {localRosterDatabase} from "../ops/import-employee-roster.mjs";
 import {passwordHash,passwordMatches} from "../lib/walshken/passwords.ts";
 import {encryptSettings,actorFor,cookieValue,sessionCookie,needsStaffMfa} from "../lib/walshken/server.ts";
@@ -41,7 +42,7 @@ try {
   await assert.rejects(()=>provisionReviewedRoster(request,db,{...owner,employee_no:"different"},data),{status:403});
   await assert.rejects(()=>provisionReviewedRoster(request,db,{...owner,mfa_enabled:0},data),{status:403});
   await assert.rejects(()=>provisionReviewedRoster(request,db,owner,{...data,password:"wrong"}),{status:401});
-  const csv=await provisionReviewedRoster(request,db,owner,data);
+  const csv=await withPinnedTime(Date.now(),()=>provisionReviewedRoster(request,db,owner,{...data,code:otp(ownerSecret)}));
   const accounts=csv.trim().split("\r\n").slice(1).map(line=>line.split('","').map(s=>s.replace(/^"|"$/g,"")));
   assert.equal(accounts.length,43);
   assert.equal(new Set(accounts.map(row=>row[4])).size,43);
@@ -61,18 +62,20 @@ try {
   const setup=await staffMfaAction(request,db,pending,"setup",{password:admin[4]});
   const {setupKey}=await setup.json();
   const secret=decode32(setupKey);
-  // Generate in the current TOTP window; the verifier also accepts the previous
-  // window if the 30-second boundary passes before it processes the request.
-  const confirmed=await staffMfaAction(request,db,pending,"confirm",{password:admin[4],code:otp(secret,Math.floor(Date.now()/30000))});
+  // Confirm with the previous step, then sign in with a fresh current-step
+  // code at the same pinned test time. Real MFA replay protection stays intact.
+  const enrollmentTime=Date.now(),enrollmentStep=Math.floor(enrollmentTime/30000);
+  const confirmed=await withPinnedTime(enrollmentTime,()=>staffMfaAction(request,db,pending,"confirm",{password:admin[4],code:otp(secret,enrollmentStep-1)}));
   assert.equal(confirmed.status,200);
   assert.equal((await ownerProvisioningStatus(db,owner)).canAppoint,false);
-  const verified=await login(request,"login",{identifier:"super-admin",password:admin[4],mfaCode:otp(secret)},db);
+  const verified=await withPinnedTime(enrollmentTime,()=>login(request,"login",{identifier:"super-admin",password:admin[4],mfaCode:otp(secret,enrollmentStep)},db));
   assert.equal(verified.status,200);
   assert.equal((await ownerProvisioningStatus(db,owner)).canAppoint,true);
   // Current or next time window is allowed by the existing TOTP verifier.
   const ownerStep=await q("SELECT last_step FROM staff_mfa WHERE employee_id=?",owner.id).first();
-  const newStep=Math.max(Math.floor(Date.now()/30000),Number(ownerStep.last_step)+1);
-  const appointment=await appointDedicatedSuperAdmin(db,owner,{...data,code:otp(ownerSecret,newStep)});
+  const appointmentTime=Date.now();
+  const newStep=Math.max(Math.floor(appointmentTime/30000),Number(ownerStep.last_step)+1);
+  const appointment=await withPinnedTime(appointmentTime,()=>appointDedicatedSuperAdmin(db,owner,{...data,code:otp(ownerSecret,newStep)}));
   assert.equal(appointment.status,200);
   assert.equal((await q("SELECT role FROM employees WHERE login_username='super-admin'").first()).role,"super_admin");
   assert.equal((await ownerProvisioningStatus(db,owner)).dedicated,"super-admin");

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {createHmac,randomBytes} from "node:crypto";
+import {withPinnedTime} from "./helpers/pinned-time.mjs";
 import {passwordHash} from "../lib/walshken/passwords.ts";
 import {encryptSettings} from "../lib/walshken/server.ts";
 import {TokenVerifier} from "livekit-server-sdk";
@@ -32,14 +33,14 @@ try{
  const ownerPassword="Owner-"+randomBytes(20).toString("base64url"),ownerSecret=randomBytes(20);
  await q("INSERT INTO credentials(employee_id,password_hash) VALUES('owner',?)",await passwordHash(ownerPassword)).run();
  await q("INSERT INTO staff_mfa(employee_id,secret,setup_expires_at,confirmed_at,last_step) VALUES(?,?,?,?,?)","owner",await encryptSettings("staff-mfa:owner",{secret:ownerSecret.toString("base64")}),new Date(Date.now()+600000).toISOString(),new Date().toISOString(),0).run();
- const policyCode=async()=>{
+ const setPolicy=async(active)=>{
   const {last_step}=await q("SELECT last_step FROM staff_mfa WHERE employee_id='owner'").first();
-  const step=Math.max(Math.floor(Date.now()/30000)-1,Number(last_step)+1);
+  const timestamp=Date.now(),step=Math.max(Math.floor(timestamp/30000)-1,Number(last_step)+1);
   const b=Buffer.alloc(8);b.writeBigUInt64BE(BigInt(step));
   const h=createHmac("sha1",ownerSecret).update(b).digest();
-  return String((h.readUInt32BE(h.at(-1)&15)&0x7fffffff)%1000000).padStart(6,"0");
+  const code=String((h.readUInt32BE(h.at(-1)&15)&0x7fffffff)%1000000).padStart(6,"0");
+  return withPinnedTime(timestamp,()=>screenSharingAction(db,ownerContext,"set-admin-monitoring",{active,reason:"Reviewed Admin live monitoring policy.",password:ownerPassword,code,confirmed:true}));
  };
- const setPolicy=async(active)=>screenSharingAction(db,ownerContext,"set-admin-monitoring",{active,reason:"Reviewed Admin live monitoring policy.",password:ownerPassword,code:await policyCode(),confirmed:true});
  assert.equal((await screenSharingAction(db,ownerContext,"dashboard",{})).canConfigureAdminMonitoring,true);
  await assert.rejects(()=>screenSharingAction(db,adminContext,"set-admin-monitoring",{active:true}),{status:403});
  await assert.rejects(()=>screenSharingAction(db,itContext,"set-admin-monitoring",{active:true}),{status:403});
