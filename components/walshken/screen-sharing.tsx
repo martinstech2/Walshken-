@@ -10,7 +10,7 @@ function ConsentDialog({onAnswer,busy,pending}:{onAnswer:(decision:"Allowed"|"De
   <h2 id="screen-consent-title">Did you authorize to Walshken?</h2>
   <p id="screen-consent-purpose">Screen sharing and monitoring during your work shift.</p>
   <div className="row-actions"><button className="btn btn-blue" disabled={busy} aria-describedby="screen-consent-purpose" onClick={()=>onAnswer("Allowed",pending??undefined)}>YES</button><button className="btn btn-outline" disabled={busy} aria-describedby="screen-consent-purpose" onClick={()=>onAnswer("Denied",pending??undefined)}>NO</button></div>
-  <details><summary>Screen-sharing policy</summary><p>YES authorizes voluntary sharing during your shift and opens the browser sharing chooser when you are clocked in. Nothing is transmitted unless you explicitly choose a screen or work tab. Authorized administrators and Walshken IT may view it while sharing is active, including when you navigate within Walshken. Active viewers are disclosed. You may decline, stop or revoke at any time. Access is audited.</p></details>
+  {/* <details><summary>Screen-sharing policy</summary><p>YES authorizes voluntary sharing during your shift and opens the browser sharing chooser when you are clocked in. Nothing is transmitted unless you explicitly choose a screen or work tab. Authorized administrators and Walshken IT may view it while sharing is active, including when you navigate within Walshken. Active viewers are disclosed. You may decline, stop or revoke at any time. Access is audited.</p></details> */}
  </section></div>;
 }
 // This publisher is mounted once in app/staff/layout.tsx, NOT in individual pages.
