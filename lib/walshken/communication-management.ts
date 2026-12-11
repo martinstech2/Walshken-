@@ -86,7 +86,7 @@ function pagePayload(rows: Counted[], page: number) {
 
 export async function communicationOversight(db: Db, actor: Actor, data: Record<string,unknown>, cutoff: string) {
   const access = requireOversight(actor);
-  const section = pick(data.section, ["directory","conversations","activity"] as const, "oversight section");
+  const section = pick(data.section, ["directory","conversations","activity","visibility"] as const, "oversight section");
   const query = str(data.query, "search", 100, false);
   const department = str(data.department, "department", 80, false);
   const team = str(data.team, "team", 80, false);
@@ -95,6 +95,10 @@ export async function communicationOversight(db: Db, actor: Actor, data: Record<
   const units = await oversightUnits(db,actor,access);
   const base = { access, ...units, page, pageSize, total:0,
     globalCommunication:access.policy?await globalCommunicationSetting(db,actor):null };
+  if(section==="visibility"){
+    if(!access.teamVisibility&&!access.policy)return fail(403,"Visibility settings permission is required.");
+    return json(base);
+  }
   const filters = `${unitsFilter("Department")} AND ${unitsFilter("Team")}`;
   const filterArgs = [department,department,team,team];
   const personFilter = `(?='' OR strpos(lower(e.name),lower(?))>0 OR strpos(lower(COALESCE(e.title,'')),lower(?))>0)`;

@@ -223,13 +223,14 @@ export function Messages({data,actor,refresh}:{data:ChatData;actor:Viewer;refres
   const extras=Boolean(data.chatExtrasEnabled),preferences=new Map((data.chatPreferences??[]).map(row=>[row.conversation_id,row])),metadata=new Map((data.chatMetadata??[]).map(row=>[row.conversation_id,row]));
   const photos=new Map((data.chatAvatars??[]).map(row=>[row.conversation_id,String(row.employee_id)])),memberPhotos=new Set(thread.chatAvatars??[]);
   const currentPref=preferences.get(target),currentMeta=metadata.get(target);
-  const canManageMetadata=extras&&!!thread.chatModerator&&current?.kind!=="Direct"&&current?.kind!=="External"&&current?.kind!=="Meeting";
+  const managedGroup=Boolean(current?.cross_department_managed);
+  const canManageMetadata=!managedGroup&&extras&&!!thread.chatModerator&&current?.kind!=="Direct"&&current?.kind!=="External"&&current?.kind!=="Meeting";
   const canAssignModerator=canManageMetadata&&(actor.role==="super_admin"||current?.created_by===actor.id);
   const canAnnounce=canManageMetadata&&staffFeatureAllowed(actor,"announcements","create")&&!threadRoot&&!focusedMessage;
-  const canMembers=current?.kind!=="Meeting"&&(isAdmin||Boolean(thread.chatModerator)||(actor.role!=="guest"&&current?.kind!=="External"&&
+  const canMembers=!managedGroup&&current?.kind!=="Meeting"&&(isAdmin||Boolean(thread.chatModerator)||(actor.role!=="guest"&&current?.kind!=="External"&&
     (data.memberManagement==="Members"||(current?.created_by===actor.id&&data.memberManagement!=="Super Admin"))));
   const canPin=isAdmin||current?.created_by===actor.id||Boolean(thread.chatModerator);
-  const canRemoveGroup=current&&current.kind!=="Direct"&&current.kind!=="Meeting"&&actor.role!=="guest"
+  const canRemoveGroup=!managedGroup&&current&&current.kind!=="Direct"&&current.kind!=="Meeting"&&actor.role!=="guest"
     &&(actor.role==="super_admin"||current.created_by===actor.id&&(current.kind!=="External"||isAdmin));
   const escapedQuery=body.slice(0,caret).match(/(?:^|\s)@([^@\n]{0,60})$/);
   const suggestions=!editing&&!dismissMention&&escapedQuery
@@ -845,7 +846,7 @@ export function Messages({data,actor,refresh}:{data:ChatData;actor:Viewer;refres
       </div>}
       {canManageMetadata&&<ChatMetadataForm channel={current} members={members} metadata={currentMeta} moderators={thread.chatModerators??[]} teams={teams}
         canAssign={canAssignModerator} canChangeTeam={staffFeatureAllowed(actor,"teams","manage")} refresh={()=>{void load();refresh();}}/>}
-      {current.kind!=="Direct"&&current.kind!=="External"&&current.kind!=="Meeting"&&current.created_by!==actor.id&&<div className={tools.settingsPart}>
+      {!managedGroup&&current.kind!=="Direct"&&current.kind!=="External"&&current.kind!=="Meeting"&&current.created_by!==actor.id&&<div className={tools.settingsPart}>
         <h3>Membership</h3><p>Leaving ends your access to this conversation.</p>
         <Quick path="messages/chat-leave" data={{conversation:target}} refresh={refresh} onDone={()=>select("")}>Leave conversation</Quick>
       </div>}
@@ -884,6 +885,7 @@ export function Messages({data,actor,refresh}:{data:ChatData;actor:Viewer;refres
       ]} extra={{kind}} submit={kind==="Direct"?"Open conversation":"Create group"} refresh={refresh} onDone={result=>{if(result.id){setArchived(false);select(result.id);}else setDialog("requests");}}/>}
     </ChatDialog>}
     {dialog==="members"&&current&&<ChatDialog title="Conversation participants" onClose={()=>setDialog("")}>
+      {managedGroup&&<p className="form-note">This cross-department group is managed by Communication Management.</p>}
       <div className="chat-member-list">{members.map(member=><div key={value(member,"id")}><span className="chat-avatar person"><ChatProfilePhoto conversation={target}
         employee={String(member.id)} onlyInitials={!memberPhotos.has(String(member.id))}>{initials(value(member,"name"))}</ChatProfilePhoto></span><span><strong>{member.name}</strong><small>{member.id===current.created_by?"Conversation owner":thread.chatModerators?.includes(String(member.id))?"Moderator":member.role==="guest"?"Guest":"Participant"}{member.department?` · ${member.department}`:""}</small>
         {(presence[String(member.id)]?.status||presence[String(member.id)]?.statusText)&&<small className={layout.participantPresence}>
