@@ -20,5 +20,5 @@ export default async function StaffLayout({children}:{children:React.ReactNode})
    }
   }catch{console.error("Walshken screen-sharing layout authorization unavailable");}
  }
- return <>{children}{employeeId&&<ScreenShareConsentPrompt key={employeeId}/>}</>;
+ return employeeId?<ScreenShareConsentPrompt key={employeeId}>{children}</ScreenShareConsentPrompt>:<>{children}</>;
 }
