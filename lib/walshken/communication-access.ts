@@ -12,20 +12,27 @@ export const communicationOversightActions = {
   teamVisibility: "communication.visibility.team",
 } as const;
 
+// Management authority is not permission to read private message content.
+export const communicationAdministrator = (actor: Pick<Actor,"role"|"it_super_admin">) =>
+  actor.role==="admin" || actor.role==="super_admin" || actor.it_super_admin===true;
+export const communicationManagementAction = (action:string) =>
+  ["oversight","oversight-content","directory-visibility","communication-support","communication-global","communication-groups"].includes(action);
+
 export function communicationAccess(actor: Actor) {
   const management = canManage(actor) && communicationGovernanceEnabled();
   const actions = Object.fromEntries(Object.entries(communicationOversightActions).map(([key, action]) => {
     const rules = actor.permissions?.filter(rule => rule.action === action) ?? [];
     const superAccess = canSuper(actor) && (key!=="content" || process.env.WALSHKEN_WORKSPACE_ROLES_ENABLED!=="1" || actor.privateContentPolicy===true);
-    const allowed = superAccess || rules.some(rule => rule.effect === "allow") &&
+    const allowed = (key!=="content" && communicationAdministrator(actor)) || superAccess || rules.some(rule => rule.effect === "allow") &&
       !rules.some(rule => rule.effect === "deny" && rule.scope_type === "organization");
     return [key, management && allowed];
   })) as Record<keyof typeof communicationOversightActions, boolean>;
-  return { ...actions, policy: management && canSuper(actor) };
+  return { ...actions, policy: management && communicationAdministrator(actor) };
 }
 
 export function communicationScope(actor: Actor, action: StaffAction, alias = "e") {
-  if (canSuper(actor)) return { sql: "1=1", args: [] };
+  if (canSuper(actor) || (communicationAdministrator(actor) && action!=="communication.content" &&
+    Object.values(communicationOversightActions).some(value=>value===action))) return { sql: "1=1", args: [] };
   return permissionScope(actor.permissions ?? [], action, alias, {sql:"1=0",args:[]}, true);
 }
 
@@ -66,18 +73,51 @@ function departmentOverlap(employee: string) {
   )`;
 }
 
+// Nullable only for compatibility with existing deployments before the first
+// explicit ON/OFF selection. The JSON lookup also works in older test schemas.
+const globalPolicySql=(alias:string)=>`(SELECT (to_jsonb(o)->>'communication_all_employees')::boolean
+  FROM organizations o WHERE o.id=${alias}.org_id)`;
+export const managedCommunicationGroup=(alias="c")=>`COALESCE((to_jsonb(${alias})->>'cross_department_managed')::boolean,false)`;
+export async function globalCommunicationSetting(db:Db,actor:Actor){
+  const row=await one<{enabled:boolean|null}>(db,"SELECT (to_jsonb(o)->>'communication_all_employees')::boolean AS enabled FROM organizations o WHERE o.id=?",actor.org_id);
+  return row?.enabled??null;
+}
+export const ordinaryMessagingPeer=(actor:Actor,alias="e")=>
+  process.env.WALSHKEN_IT_SUPER_ADMIN_ENABLED==="1"&&!communicationAdministrator(actor)
+    ? `NOT EXISTS(SELECT 1 FROM staff_it_super_admin_members it WHERE it.org_id=${alias}.org_id AND it.employee_id=${alias}.id AND it.role_key='IT_SUPER_ADMIN' AND it.active)`
+    : "1=1";
+const managedGroupPeers=(alias:string)=>`EXISTS(SELECT 1 FROM conversations cg
+  JOIN conversation_members own ON own.conversation_id=cg.id AND own.employee_id=?
+  JOIN conversation_members peer ON peer.conversation_id=cg.id AND peer.employee_id=${alias}.id
+  WHERE cg.org_id=${alias}.org_id AND cg.kind='Group' AND cg.status='Active' AND ${managedCommunicationGroup("cg")})`;
+
 export function directPeers(actor: Actor, alias = "e", useDirectGrants = true) {
-  if (canSuper(actor)) return { sql: "1=1", args: [] };
-  const fallback = {
+  const legacyFallback = {
     sql: `${departmentOverlap(alias)} ${useDirectGrants ? `OR ${alias}.role='super_admin'` : ""}
       OR ${alias}.manager_id=? OR ${alias}.id=? OR ${supportMember(alias)}
       OR EXISTS(SELECT 1 FROM employees sender WHERE sender.org_id=${alias}.org_id
         AND sender.id=? AND ${supportMember("sender")})`,
     args: [actor.department_id, actor.id, actor.id, actor.manager_id, actor.id],
   };
-  return useDirectGrants
-    ? permissionScope(actor.permissions ?? [], "communication.direct", alias, fallback, true)
-    : fallback;
+  const legacy=canSuper(actor)?{sql:"1=1",args:[]}:useDirectGrants
+    ? permissionScope(actor.permissions ?? [],"communication.direct",alias,legacyFallback,true) : legacyFallback;
+  // OFF: department, explicit Support policy and membership of an active
+  // administrator-managed group. Old individual grants are retained in the DB
+  // but cannot override the chosen restricted mode. ON expands discovery,
+  // never message-content access. Explicit deny rules still take precedence.
+  const policy=globalPolicySql(alias);
+  const configuredFallback={
+    sql:`${policy} IS TRUE OR ${departmentOverlap(alias)} OR ${supportMember(alias)}
+      OR EXISTS(SELECT 1 FROM employees sender WHERE sender.org_id=${alias}.org_id AND sender.id=? AND ${supportMember("sender")})
+      ${useDirectGrants?`OR ${managedGroupPeers(alias)}`:""}`,
+    args:[actor.department_id,actor.id,actor.id,...(useDirectGrants?[actor.id]:[])],
+  };
+  // Cross-department ad hoc group creation while OFF must go through the
+  // administrative group editor, not aggregate unrelated individual grants.
+  const configured=canSuper(actor)?configuredFallback:permissionScope(
+    (actor.permissions??[]).filter(rule=>rule.effect==="deny"),"communication.direct",alias,configuredFallback,true);
+  return {sql:`(${ordinaryMessagingPeer(actor,alias)}) AND ((${policy} IS NULL AND (${legacy.sql})) OR
+    (${policy} IS NOT NULL AND (${configured.sql})))`,args:[...legacy.args,...configured.args]};
 }
 
 type DirectPeer = Actor & { shared_department: boolean; support_access: boolean; quiet: boolean };
@@ -105,7 +145,8 @@ export async function directPeer(db: Db, actor: Actor, target: string) {
       AND sender.id=? AND ${supportMember("sender")})) AS support_access,
     (${quiet.sql}) AS quiet
     FROM employees e WHERE e.org_id=? AND e.id=? AND e.id<>? AND e.role<>'guest'
-    AND e.status='Active' AND e.employment_status<>'Ended' AND (${permitted.sql})`,
+    AND e.status='Active' AND e.employment_status<>'Ended' AND (${permitted.sql})
+    AND ${visibleInCommunicationDirectory()}`,
   actor.department_id, actor.id, actor.id, ...quiet.args, actor.org_id, target, actor.id, ...permitted.args);
   if (!peer || !await allowsDirectSender(db,actor,
     (await peerDirectPermissions(db,actor,peer)).filter(rule => rule.effect === "deny"),true,
@@ -134,7 +175,9 @@ export async function authorizedDirectReply(db: Db, actor: Actor, conversation: 
       AND e.status='Active' AND e.employment_status<>'Ended' AND (${noOutgoingDeny.sql})`,
   ...outgoing.args, actor.id, conversation, actor.org_id, actor.id, ...noOutgoingDeny.args);
   if (!peer) return false;
-  return allowsDirectSender(db,actor,await peerDirectPermissions(db,actor,peer),peer.outgoing);
+  const peerRules=await peerDirectPermissions(db,actor,peer);
+  const configured=await globalCommunicationSetting(db,actor);
+  return allowsDirectSender(db,actor,configured===null?peerRules:peerRules.filter(rule=>rule.effect==="deny"),peer.outgoing);
 }
 
 export function mustConfirmCrossDepartment(peer: DirectPeer) {
@@ -165,14 +208,13 @@ export async function communicationPeople(db: Db, actor: Actor, data: Record<str
     AND (?='' OR strpos(lower(e.name),lower(?))>0 OR strpos(lower(COALESCE(departments.names,'')),lower(?))>0)
     ORDER BY e.name,e.id LIMIT 40`,
   actor.org_id, actor.id, ...peers.args, target, target, query, query, query);
-  if (target && rows.length) {
-    try { await directPeer(db, actor, target); }
-    catch (error) {
-      if (error instanceof AppError && error.status === 404) return json({ rows: [] });
-      throw error;
-    }
+  // A recipient-side explicit deny must also remove the contact from search.
+  const visible=[];
+  for(const row of rows){
+    try{await directPeer(db,actor,String(row.id));visible.push(row);}
+    catch(error){if(!(error instanceof AppError && error.status===404))throw error;}
   }
-  return json({ rows });
+  return json({ rows:visible });
 }
 
 export async function communicationGroupPeople(db: Db, actor: Actor) {
@@ -188,7 +230,8 @@ export async function communicationGroupPeople(db: Db, actor: Actor) {
 export async function eligibleGroupPeer(db: Db, actor: Actor, target: string) {
   const peers = directPeers(actor, "e", false);
   const peer = await one<Actor>(db, `SELECT e.* FROM employees e WHERE e.org_id=? AND e.id=?
-    AND e.status='Active' AND e.employment_status<>'Ended' AND e.role<>'guest' AND (${peers.sql})`,
+    AND e.status='Active' AND e.employment_status<>'Ended' AND e.role<>'guest' AND (${peers.sql})
+    AND ${visibleInCommunicationDirectory()}`,
   actor.org_id, target, ...peers.args);
   if (!peer) return fail(404,"That teammate is outside your communication scope.");
   return peer;

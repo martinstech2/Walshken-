@@ -15,6 +15,7 @@ if(testGovernance){
     "20261125231710_staff_unit_memberships.sql",
     "20261125232141_communication_directory_governance.sql",
   ]) copyFileSync(join("supabase","migrations",migration),join(sandbox,"supabase","migrations",migration));
+  copyFileSync(join("ops","communication-management","001-global-and-managed-groups.sql"),join(sandbox,"supabase","migrations","20261212000100_communication_global_groups.sql"));
 }
 process.chdir(sandbox);
 process.on("exit", () => rmSync(sandbox, { recursive: true, force: true }));

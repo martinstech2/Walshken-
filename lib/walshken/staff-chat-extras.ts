@@ -1,5 +1,5 @@
 import { staffChannelFeature, staffFeatureAllowed } from "./workspace-features";
-import { unitMember, visibleInCommunicationDirectory } from "./communication-access";
+import { communicationGovernanceEnabled, managedCommunicationGroup, unitMember, visibleInCommunicationDirectory } from "./communication-access";
 import { staffConversationPredicate } from "./collaboration";
 import { projectChannelSyncEnabled, syncProjectConversationMembers } from "./project-authority";
 import { activeStaffTeam, lockActiveChatTeam, staffTeamChatAction, staffTeamLifecycleEnabled } from "./staff-team-lifecycle";
@@ -8,7 +8,7 @@ import { staffNamedMentionChoices } from "./staff-chat-tags";
 import { staffChatProductivityEnabled } from "./staff-chat-productivity-events";
 import { all, audit, canSuper, fail, id, integer, json, now, one, pick, requireStaff, run, str, type Actor, type Db, type Row } from "./server";
 
-type ChatScope = {id:string;kind:string;created_by:string;title?:string;project_id?:string|null};
+type ChatScope = {id:string;kind:string;created_by:string;title?:string;project_id?:string|null;cross_department_managed?:boolean};
 export type ChatSendContext = ChatScope;
 type Policy = Parameters<typeof staffConversationPredicate>[1];
 type Authorize = (target:string) => Promise<ChatScope>;
@@ -53,7 +53,7 @@ async function isModerator(db:Db,actor:Actor,conversation:string) {
 }
 
 export async function staffChatCanModerate(db:Db,actor:Actor,conversation:ChatScope) {
-  return enabled()&&internalGroup(conversation.kind)&&actor.role!=="guest"&&
+  return enabled()&&!conversation.cross_department_managed&&internalGroup(conversation.kind)&&actor.role!=="guest"&&
     (canSuper(actor)||conversation.created_by===actor.id||await isModerator(db,actor,conversation.id));
 }
 
@@ -161,6 +161,7 @@ async function discoverable(db:Db,actor:Actor,policy:Policy,query:string,target=
     FROM staff_chat_conversation_metadata meta JOIN conversations c ON c.id=meta.conversation_id AND c.org_id=meta.org_id
     LEFT JOIN units u ON u.org_id=meta.org_id AND u.id=meta.team_id AND u.kind='Team'
     WHERE meta.org_id=? AND meta.visibility='Discoverable' AND c.kind=ANY(?::text[]) AND (${scope.sql})
+      AND NOT (${communicationGovernanceEnabled()?managedCommunicationGroup("c"):"false"})
       AND (?='' OR c.id=?)
       AND strpos(lower(concat_ws(' ',c.title,meta.description,u.name)),lower(?))>0
       AND NOT EXISTS (SELECT 1 FROM conversation_members m WHERE m.conversation_id=c.id AND m.employee_id=?)
@@ -190,6 +191,8 @@ export async function staffChatExtraAction(db:Db,actor:Actor,action:string,data:
   if(action==="chat-report-review")return reportReview(db,actor,data);
 
   const scope=await authorize(str(data.conversation,"conversation",80));
+  if(scope.cross_department_managed&&["chat-leave","chat-metadata","chat-moderator"].includes(action))
+    return fail(403,"Manage this group in Communication Management.");
   if(scope.kind==="Meeting"&&["chat-leave","chat-metadata","chat-moderator"].includes(action))
     return fail(403,"Meeting chat participants and settings are managed in Calls.");
   if(!staffFeatureAllowed(actor,staffChannelFeature(scope.kind),action==="chat-moderator"?"assign":action==="chat-metadata"?"manage":"view"))

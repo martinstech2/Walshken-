@@ -3,8 +3,8 @@ import { staffChannelFeature, staffFeatureAllowed, workspaceAction } from "./wor
 import { lockActiveChatTeam, staffTeamLifecycleEnabled } from "./staff-team-lifecycle";
 import { resolveStaffNamedMentions } from "./staff-chat-tags";
 import { authorizedDirectReply, checkDirect, communicationAccess, communicationGovernanceEnabled, communicationGroupPeople, communicationPeople,
-  directPeer, eligibleGroupPeer, inCommunicationDepartment, existingDirect, mustConfirmCrossDepartment } from "./communication-access";
-import { communicationContent, communicationOversight, communicationSupport, communicationVisibility } from "./communication-management";
+  directPeer, eligibleGroupPeer, inCommunicationDepartment, existingDirect, mustConfirmCrossDepartment, managedCommunicationGroup } from "./communication-access";
+import { communicationContent, communicationOversight, communicationSupport, communicationVisibility, saveGlobalCommunication, communicationGroups } from "./communication-management";
 import { chatDocumentUploadsEnabled, documentContext, documentEvaluation, documentMask } from "./document-access";
 import { permissionBit } from "./document-types";
 import { attachableDocuments, bindAdditionalMessageDocuments, messageDocumentIds, messageDocumentsEnabled, messageSharedContent,
@@ -68,12 +68,15 @@ export function staffConversationPredicate(actor: Actor, policy: CommunicationPo
   const chat = chatChannelAccessFilter(actor);
   const meeting = meetingConversationFilter(actor);
   const synced = projectChannelSyncEnabled();
+  const managedGroup = communicationGovernanceEnabled()?managedCommunicationGroup("c"):"false";
   const visibleKinds = [...conversationKinds, ...(staffMeetingChatEnabled() ? ["Meeting"] : [])]
     .filter(kind=>staffFeatureAllowed(actor,staffChannelFeature(kind)));
   return {sql:`c.status='Active' AND (c.closes_at IS NULL OR c.closes_at>?)
     AND c.kind=ANY(?::text[])
     AND (?=1 OR c.kind<>'External') AND (?=0 OR c.kind='External')
     AND (c.kind<>'Private' OR ?=1)
+    ${communicationGovernanceEnabled()?`AND (NOT (${managedGroup}) OR EXISTS(SELECT 1 FROM conversation_members approved
+      WHERE approved.conversation_id=c.id AND approved.employee_id=?))`:""}
     AND ((?=1 AND c.created_by=?) OR (
       (c.department_id IS NULL OR c.department_id=?${additionalDepartments ? ` OR EXISTS(SELECT 1 FROM staff_unit_memberships r
         WHERE r.org_id=c.org_id AND r.employee_id=? AND r.unit_id=c.department_id)` : ""})
@@ -84,7 +87,7 @@ export function staffConversationPredicate(actor: Actor, policy: CommunicationPo
     )) AND (${chat.sql}) AND (${meeting.sql})${synced ? ` AND (c.kind<>'Project' OR NOT (${projectChannelRestriction()}) OR NOT EXISTS (
       SELECT 1 FROM conversation_members managed WHERE managed.conversation_id=c.id
         AND managed.employee_id=? AND managed.project_managed))` : ""}`,
-    args:[now(),visibleKinds,policy.external_messaging,actor.role==="guest"?1:0,canManage(actor)?1:0,canSuper(actor)?1:0,actor.id,
+    args:[now(),visibleKinds,policy.external_messaging,actor.role==="guest"?1:0,canManage(actor)?1:0,...(communicationGovernanceEnabled()?[actor.id]:[]),canSuper(actor)?1:0,actor.id,
       actor.department_id,...(additionalDepartments?[actor.id]:[]),actor.country,...project.args,...chat.args,...meeting.args,...(synced?[actor.id]:[])]};
 }
 export async function calendarTeams(db: Db, actor: Actor) {
@@ -99,7 +102,7 @@ async function channel(db:Db, actor:Actor, target:string, policy:CommunicationPo
   const filter=staffConversationPredicate(actor,policy);
   const teamField=staffTeamLifecycleEnabled()?`,(SELECT meta.team_id FROM staff_chat_conversation_metadata meta
     WHERE meta.org_id=c.org_id AND meta.conversation_id=c.id) AS team_id`:"";
-  const row=await one<ChannelScope & {id:string;created_by:string;title:string;team_id?:string|null}>(db,`SELECT c.id,c.created_by,c.kind,c.title,c.department_id,c.project_id,c.country,c.closes_at${teamField} FROM conversations c
+  const row=await one<ChannelScope & {id:string;created_by:string;title:string;team_id?:string|null;cross_department_managed:boolean}>(db,`SELECT c.id,c.created_by,c.kind,c.title,c.department_id,c.project_id,c.country,c.closes_at,${communicationGovernanceEnabled()?managedCommunicationGroup("c"):"false"} AS cross_department_managed${teamField} FROM conversations c
     JOIN conversation_members m ON m.conversation_id=c.id WHERE c.id=? AND c.org_id=? AND m.employee_id=? AND ${filter.sql} FOR SHARE OF c FOR KEY SHARE OF m`,target,actor.org_id,actor.id,...filter.args);
   if(!row) return fail(404,"Conversation not found.");
   await lockActiveChatTeam(db,actor,row.team_id);
@@ -235,7 +238,8 @@ export async function messageViews(db:Db,actor:Actor) {
   const unread = staffChatUnreadCount(actor, `(SELECT count(*)::int FROM messages msg WHERE msg.conversation_id=c.id AND msg.sender_id<>? AND msg.deleted_at IS NULL AND msg.created_at>=? AND (m.last_read_at IS NULL OR msg.created_at>m.last_read_at) AND (${announcementVisibility})
     ${realtimeEnabled?`AND NOT EXISTS (SELECT 1 FROM staff_chat_message_receipts r WHERE r.org_id=c.org_id AND r.message_id=msg.id AND r.employee_id=m.employee_id AND r.read_at IS NOT NULL)`:""})`);
   const rows=await all(db,`SELECT c.id,CASE WHEN c.kind='Direct' THEN COALESCE((SELECT e.name FROM conversation_members n JOIN employees e ON e.id=n.employee_id WHERE n.conversation_id=c.id AND n.employee_id<>? LIMIT 1),c.title)
-      ELSE c.title END AS title,c.kind,c.created_by,c.closes_at,m.archived${staffMeetingChatEnabled()?",c.meeting_id":""},
+      ELSE c.title END AS title,c.kind,CASE WHEN ${communicationGovernanceEnabled()?managedCommunicationGroup("c"):"false"} THEN NULL ELSE c.created_by END AS created_by,
+      CASE WHEN ${communicationGovernanceEnabled()?managedCommunicationGroup("c"):"false"} THEN 1 ELSE 0 END AS cross_department_managed,c.closes_at,m.archived${staffMeetingChatEnabled()?",c.meeting_id":""},
       (SELECT MAX(msg.created_at) FROM messages msg WHERE msg.conversation_id=c.id AND msg.created_at>=? AND (${announcementVisibility})) AS last_message_at,
       (SELECT CASE WHEN msg.deleted_at IS NULL THEN COALESCE(NULLIF(left(msg.body,90),''),'Shared a document') ELSE 'Message removed' END
         FROM messages msg WHERE msg.conversation_id=c.id AND msg.created_at>=? AND (${announcementVisibility})
@@ -250,7 +254,7 @@ export async function messageViews(db:Db,actor:Actor) {
     staff.push(...await all<Row>(db,`SELECT id,name,'Guest' AS role FROM employees WHERE org_id=? AND role='guest' AND status='Active' AND employment_status<>'Ended' ORDER BY name`,actor.org_id));
   }
   const removedGroups=actor.role==="guest"?[]:await all(db,`SELECT id,title,kind FROM conversations
-    WHERE org_id=? AND kind<>'Direct' AND status='Removed' AND (?=1 OR created_by=?)
+    WHERE org_id=? AND kind<>'Direct' AND status='Removed' AND NOT (${communicationGovernanceEnabled()?managedCommunicationGroup("conversations"):"false"}) AND (?=1 OR created_by=?)
     ORDER BY title,id LIMIT 100`,actor.org_id,canSuper(actor)?1:0,actor.id);
   return json({rows,staff,removedGroups,realtimeEnabled,draftsEnabled:staffChatDraftsEnabled()&&actor.role!=="guest",
     productivityEnabled:staffChatProductivityEnabled()&&actor.role!=="guest",directEnabled:staffFeatureAllowed(actor,"direct","create"),
@@ -331,13 +335,16 @@ async function mutateMessages(db:Db,actor:Actor,action:string,data:Record<string
     if(action==="oversight-content") return communicationContent(db,actor,data,retentionCutoff(policy.message_retention_days));
     if(action==="directory-visibility") return communicationVisibility(db,actor,data);
     if(action==="communication-support") return communicationSupport(db,actor,data);
+    if(action==="communication-global") return saveGlobalCommunication(db,actor,data);
+    if(action==="communication-groups") return communicationGroups(db,actor,data);
   }
   if(action==="remove-group"||action==="restore-group"){
     requireStaff(actor);
     const target = str(data.conversation,"conversation",80);
     const restoring = action==="restore-group";
-    const group = await one<{created_by:string; kind:string; status:string; closes_at:string|null}>(db,
-      "SELECT created_by,kind,status,closes_at FROM conversations WHERE id=? AND org_id=? AND kind NOT IN ('Direct','Meeting') FOR NO KEY UPDATE",target,actor.org_id);
+    const group = await one<{created_by:string; kind:string; status:string; closes_at:string|null;cross_department_managed:boolean}>(db,
+      `SELECT c.created_by,c.kind,c.status,c.closes_at,${communicationGovernanceEnabled()?managedCommunicationGroup("c"):"false"} AS cross_department_managed FROM conversations c WHERE id=? AND org_id=? AND kind NOT IN ('Direct','Meeting') FOR NO KEY UPDATE OF c`,target,actor.org_id);
+    if(group?.cross_department_managed)return fail(403,"Manage this group in Communication Management.");
     if (!group || (!canSuper(actor) && group.created_by!==actor.id)) return fail(404,"Group not found.");
     if (group.kind==="External" && !communicationAdmin(actor)) return fail(403,"Administrator access is required for guest groups.");
     if (group.status!==(restoring?"Removed":"Active")) return fail(409,restoring?"This group is not removed.":"This group is not active.");
@@ -561,6 +568,7 @@ async function mutateMessages(db:Db,actor:Actor,action:string,data:Record<string
     return json({ok:true});
   }
   if(action==="member"){
+    if(conversation.cross_department_managed)return fail(403,"Membership is managed in Communication Management.");
     if(conversation.kind==="Meeting")return fail(403,"Change this meeting’s participants in Calls.");
     if(conversation.kind==="Direct"||(!communicationAdmin(actor)&&conversation.kind==="External")||!canManageGroupMembers(actor,conversation.created_by,policy)&&
       !(policy.member_management!=="Super Admin"&&await staffChatCanModerate(db,actor,conversation))) return fail(403,"You cannot manage this conversation.");

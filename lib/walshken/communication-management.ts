@@ -1,9 +1,10 @@
 import {
   communicationAccess, communicationGovernanceEnabled, communicationOversightActions, communicationScope,
-  directoryVisibilityColumns, unitMember,
+  directoryVisibilityColumns, unitMember, communicationAdministrator, globalCommunicationSetting, managedCommunicationGroup,
 } from "./communication-access";
 import { all, audit, canSuper, fail, id, json, now, one, pick, requireStaff, requireSuper, run, str, type Actor, type Db } from "./server";
 import type { StaffAction } from "./staff-permissions";
+import { emitStaffChatEvent } from "./staff-chat-events";
 
 const pageSize = 25;
 const unitsFilter = (kind: "Department" | "Team") => `(?='' OR EXISTS(
@@ -24,6 +25,9 @@ function pageNumber(input: unknown) {
 }
 
 function conversationScope(actor: Actor, action: StaffAction) {
+  // Administrative metadata and aggregate reporting are organization-wide.
+  // Keep the old active-member/content scope for private message reviews.
+  if(communicationAdministrator(actor)&&action!=="communication.content")return {sql:"1=1",args:[]};
   const allowed = communicationScope(actor, action, "p");
   return {
     sql: `EXISTS(SELECT 1 FROM conversation_members member
@@ -36,7 +40,7 @@ function conversationScope(actor: Actor, action: StaffAction) {
 }
 
 function unitEditScope(actor: Actor) {
-  if (canSuper(actor)) return {sql:"1=1",args:[]};
+  if (communicationAdministrator(actor)) return {sql:"1=1",args:[]};
   const people = communicationScope(actor, "communication.visibility.team");
   const rules = actor.permissions?.filter(rule => rule.action === "communication.visibility.team") ?? [];
   const organization = rules.some(rule => rule.scope_type === "organization" && rule.effect === "allow");
@@ -82,14 +86,19 @@ function pagePayload(rows: Counted[], page: number) {
 
 export async function communicationOversight(db: Db, actor: Actor, data: Record<string,unknown>, cutoff: string) {
   const access = requireOversight(actor);
-  const section = pick(data.section, ["directory","conversations","activity"] as const, "oversight section");
+  const section = pick(data.section, ["directory","conversations","activity","visibility"] as const, "oversight section");
   const query = str(data.query, "search", 100, false);
   const department = str(data.department, "department", 80, false);
   const team = str(data.team, "team", 80, false);
   const page = pageNumber(data.page);
   const offset = (page - 1) * pageSize;
   const units = await oversightUnits(db,actor,access);
-  const base = { access, ...units, page, pageSize, total:0 };
+  const base = { access, ...units, page, pageSize, total:0,
+    globalCommunication:access.policy?await globalCommunicationSetting(db,actor):null };
+  if(section==="visibility"){
+    if(!access.teamVisibility&&!access.policy)return fail(403,"Visibility settings permission is required.");
+    return json(base);
+  }
   const filters = `${unitsFilter("Department")} AND ${unitsFilter("Team")}`;
   const filterArgs = [department,department,team,team];
   const personFilter = `(?='' OR strpos(lower(e.name),lower(?))>0 OR strpos(lower(COALESCE(e.title,'')),lower(?))>0)`;
@@ -126,6 +135,11 @@ export async function communicationOversight(db: Db, actor: Actor, data: Record<
     (SELECT string_agg(e.name, ', ' ORDER BY e.name,e.id) FROM conversation_members member
       JOIN employees e ON e.id=member.employee_id WHERE member.conversation_id=c.id) AS participants,
     (SELECT count(*)::int FROM conversation_members member WHERE member.conversation_id=c.id) AS participant_count,
+    (SELECT string_agg(DISTINCT u.name, ', ' ORDER BY u.name) FROM conversation_members member
+      JOIN employees e ON e.id=member.employee_id AND e.org_id=c.org_id
+      JOIN units u ON u.org_id=e.org_id AND u.kind='Department' AND ${unitMember("e","u")}
+      WHERE member.conversation_id=c.id) AS departments,
+    ${managedCommunicationGroup("c")} AS cross_department_managed,
     (${content.sql}) AS can_read,count(*) OVER() AS total_count
     FROM conversations c WHERE c.org_id=? AND c.kind<>'External' AND (${metadata.sql})
     AND ((?='' AND ?='' AND ?='') OR EXISTS(SELECT 1 FROM conversation_members member JOIN employees e ON e.id=member.employee_id
@@ -194,7 +208,7 @@ export async function communicationVisibility(db: Db, actor: Actor, data: Record
     if (!access.employeeVisibility) return fail(403,"Employee visibility permission is required.");
     const scope = communicationScope(actor,"communication.visibility.employee");
     if (!await one(db,`SELECT e.id FROM employees e WHERE e.org_id=? AND e.id=?
-      AND e.role<>'guest' AND (${scope.sql}) FOR SHARE OF e`,actor.org_id,target,...scope.args)) return fail(404,"Employee unavailable.");
+      AND e.role<>'guest' AND (${scope.sql})`,actor.org_id,target,...scope.args)) return fail(404,"Employee unavailable.");
     const revision = hidden
       ? await run(db,`INSERT INTO staff_communication_hidden_employees(org_id,employee_id,created_by,created_at)
           VALUES (?,?,?,?) ON CONFLICT DO NOTHING`,actor.org_id,target,actor.id,timestamp)
@@ -212,7 +226,7 @@ export async function communicationVisibility(db: Db, actor: Actor, data: Record
   const scope = unitEditScope(actor);
   const unitKind = kind === "team" ? "Team" : "Department";
   if (!await one(db,`SELECT u.id FROM units u WHERE u.org_id=? AND u.id=? AND u.kind=?
-    AND (${scope.sql}) FOR SHARE OF u`,actor.org_id,target,unitKind,...scope.args)) return fail(404,"Department or team unavailable.");
+    AND (${scope.sql})`,actor.org_id,target,unitKind,...scope.args)) return fail(404,"Department or team unavailable.");
   const revision = hidden
     ? await run(db,`INSERT INTO staff_communication_hidden_units(org_id,unit_id,created_by,created_at)
       VALUES (?,?,?,?) ON CONFLICT DO NOTHING`,actor.org_id,target,actor.id,timestamp)
@@ -234,10 +248,10 @@ async function notifyUnit(db: Db, actor: Actor, target: string, title: string) {
 
 export async function communicationSupport(db: Db, actor: Actor, data: Record<string,unknown>) {
   if (!communicationGovernanceEnabled()) return fail(404,"Communication governance is unavailable.");
-  requireSuper(actor);
+  if(!communicationAccess(actor).policy)return fail(403,"Communication policy permission is required.");
   const department = str(data.department,"support department",80);
   if (typeof data.enabled !== "boolean") return fail(400,"Choose whether to enable Support access.");
-  if (!await one(db,`SELECT id FROM units WHERE org_id=? AND id=? AND kind='Department' FOR SHARE`,actor.org_id,department))
+  if (!await one(db,`SELECT id FROM units WHERE org_id=? AND id=? AND kind='Department'`,actor.org_id,department))
     return fail(404,"Department unavailable.");
   const changed = data.enabled
     ? await run(db,`INSERT INTO staff_communication_support_departments(org_id,unit_id) VALUES(?,?) ON CONFLICT DO NOTHING`,actor.org_id,department)
@@ -247,4 +261,94 @@ export async function communicationSupport(db: Db, actor: Actor, data: Record<st
     await notifyUnit(db,actor,department,"Support communication access updated");
   }
   return json({ok:true});
+}
+
+/** Same Communication Management policy surface, not a separate chat system. */
+export async function saveGlobalCommunication(db:Db,actor:Actor,data:Record<string,unknown>){
+  if(!requireOversight(actor).policy)return fail(403,"Communication policy permission is required.");
+  if(typeof data.enabled!=="boolean")return fail(400,"Choose ON or OFF.");
+  await one(db,"SELECT id FROM organizations WHERE id=? FOR UPDATE",actor.org_id);
+  const changed=await run(db,"UPDATE organizations SET communication_all_employees=? WHERE id=?",data.enabled,actor.org_id);
+  if(changed.count!==1)return fail(409,"The communication policy could not be saved.");
+  await audit(db,actor,data.enabled?"Organization-wide employee communication enabled":"Organization-wide employee communication restricted","communication policy",actor.org_id).run();
+  return json({ok:true,enabled:data.enabled});
+}
+
+type GroupMember={id:string;name:string;department_id:string|null;department:string|null;status:string;employment_status:string};
+type ManagedGroup={id:string;title:string;status:string};
+function selectableGroupEmployee(alias:string){
+  const it=process.env.WALSHKEN_IT_SUPER_ADMIN_ENABLED==="1"?
+    ` AND NOT EXISTS(SELECT 1 FROM staff_it_super_admin_members it WHERE it.org_id=${alias}.org_id AND it.employee_id=${alias}.id AND it.role_key='IT_SUPER_ADMIN' AND it.active)`:"";
+  return `${alias}.role<>'guest' AND ${alias}.status='Active' AND ${alias}.employment_status<>'Ended'${it}`;
+}
+export async function communicationGroups(db:Db,actor:Actor,data:Record<string,unknown>){
+  if(!requireOversight(actor).policy)return fail(403,"Communication group administration is required.");
+  const operation=pick(data.operation,["list","save","deactivate","activate"] as const,"communication group action");
+  if(operation==="list"){
+    const groups=await all<ManagedGroup>(db,`SELECT c.id,c.title,c.status FROM conversations c
+      WHERE c.org_id=? AND c.kind='Group' AND ${managedCommunicationGroup("c")} ORDER BY lower(c.title),c.id`,actor.org_id);
+    const candidates=await all<GroupMember>(db,`SELECT e.id,e.name,e.department_id,d.name AS department,e.status,e.employment_status
+      FROM employees e LEFT JOIN units d ON d.org_id=e.org_id AND d.id=e.department_id AND d.kind='Department'
+      WHERE e.org_id=? AND ${selectableGroupEmployee("e")} ORDER BY lower(e.name),e.id`,actor.org_id);
+    const members=await all<GroupMember&{conversation_id:string}>(db,`SELECT m.conversation_id,e.id,e.name,e.department_id,d.name AS department,e.status,e.employment_status
+      FROM conversations c JOIN conversation_members m ON m.conversation_id=c.id
+      JOIN employees e ON e.id=m.employee_id AND e.org_id=c.org_id
+      LEFT JOIN units d ON d.id=e.department_id AND d.org_id=e.org_id AND d.kind='Department'
+      WHERE c.org_id=? AND ${managedCommunicationGroup("c")} ORDER BY lower(e.name),e.id`,actor.org_id);
+    return json({groups:groups.map(g=>({...g,members:members.filter(m=>m.conversation_id===g.id)})),candidates});
+  }
+  await one(db,"SELECT id FROM organizations WHERE id=? FOR UPDATE",actor.org_id);
+  const target=str(data.group,"communication group",80,false);
+  const existing=target?await one<ManagedGroup>(db,`SELECT c.id,c.title,c.status FROM conversations c
+    WHERE c.org_id=? AND c.id=? AND c.kind='Group' AND ${managedCommunicationGroup("c")} FOR NO KEY UPDATE OF c`,actor.org_id,target):null;
+  if(target&&!existing||operation!=="save"&&!existing)return fail(404,"Communication group not found.");
+  if(operation!=="save"){
+    const status=operation==="activate"?"Active":"Removed";
+    if(status==="Active"){
+      const rows=await all<GroupMember>(db,`SELECT e.id,e.name,e.department_id,e.status,e.employment_status FROM conversation_members m
+        JOIN employees e ON e.id=m.employee_id AND e.org_id=? WHERE m.conversation_id=? AND ${selectableGroupEmployee("e")}`,actor.org_id,target);
+      const total=await one<{n:number}>(db,"SELECT count(*)::int n FROM conversation_members WHERE conversation_id=?",target);
+      if(rows.length!==total?.n||rows.length<2||new Set(rows.map(r=>r.department_id).filter(Boolean)).size<2)
+        return fail(409,"Edit the group to select active employees from at least two departments before activation.");
+    }
+    if(existing!.status!==status){
+      await run(db,"UPDATE conversations SET status=? WHERE org_id=? AND id=?",status,actor.org_id,target);
+      await audit(db,actor,status==="Active"?"Cross-department group activated":"Cross-department group deactivated","conversation",target).run();
+      await emitStaffChatEvent(db,actor.org_id,target,"membership");
+    }
+    return json({ok:true,id:target});
+  }
+  const title=str(data.name,"group name",100);
+  if(!Array.isArray(data.members)||data.members.length<2||data.members.length>100)return fail(400,"Choose 2–100 employees from at least two departments.");
+  const ids=[...new Set(data.members.map(value=>str(value,"employee",80)))];
+  if(ids.length!==data.members.length)return fail(400,"Choose unique group members.");
+  const eligible=await all<GroupMember>(db,`SELECT e.id,e.name,e.department_id,e.status,e.employment_status FROM employees e
+    WHERE e.org_id=? AND e.id=ANY(?::text[]) AND ${selectableGroupEmployee("e")}`,actor.org_id,ids);
+  if(eligible.length!==ids.length||new Set(eligible.map(r=>r.department_id).filter(Boolean)).size<2)
+    return fail(400,"Choose eligible active employees from at least two different departments.");
+  const group=existing?.id??id();
+  if(!existing){
+    await run(db,"INSERT INTO conversations(id,org_id,title,kind,created_by,status,cross_department_managed) VALUES(?,?,?,'Group',?,'Active',true)",group,actor.org_id,title,actor.id);
+    await audit(db,actor,"Cross-department group created","conversation",group).run();
+  }else if(existing.title!==title){
+    await run(db,"UPDATE conversations SET title=? WHERE org_id=? AND id=?",title,actor.org_id,group);
+    await audit(db,actor,"Cross-department group renamed","conversation",group).run();
+  }
+  const previous=await all<{employee_id:string}>(db,"SELECT employee_id FROM conversation_members WHERE conversation_id=?",group);
+  const before=new Set(previous.map(m=>m.employee_id));
+  const next=new Set(ids);
+  for(const member of previous)if(!next.has(member.employee_id)){
+    await run(db,"DELETE FROM conversation_members WHERE conversation_id=? AND employee_id=?",group,member.employee_id);
+    await audit(db,actor,"Cross-department group member removed","conversation membership",group+"/"+member.employee_id).run();
+  }
+  for(const employee of ids)if(!before.has(employee)){
+    await run(db,"INSERT INTO conversation_members(id,conversation_id,employee_id) VALUES(?,?,?)",id(),group,employee);
+    await audit(db,actor,"Cross-department group member added","conversation membership",group+"/"+employee).run();
+    if((!existing||existing.status==="Active")&&employee!==actor.id)
+      await run(db,"INSERT INTO notifications(id,employee_id,title,body,href) VALUES(?,?,'You were added to a communication group','Open Messages to view the group.',?)",id(),employee,"/staff/messages?conversation="+group);
+  }
+  // A selected admin is a member only if explicitly included. Do not auto-add
+  // the creator (especially a protected IT account) to the conversation.
+  await emitStaffChatEvent(db,actor.org_id,group,"membership");
+  return json({ok:true,id:group},existing?200:201);
 }
