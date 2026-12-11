@@ -325,9 +325,22 @@ export async function verifyCommunicationGovernance(context) {
   for(const name of ["staff_communication_hidden_employees","staff_communication_hidden_units","staff_communication_support_departments"]){
     await db.prepare("CREATE POLICY comm_runtime_fixture_scope ON "+name+" FOR ALL TO comm_runtime_fixture USING(org_id='walshken') WITH CHECK(org_id='walshken')",[]).run();
   }
+  // Match the existing Production SELECT/INSERT RLS policies (in Production
+  // the runtime inherits the part-B role). Table grants alone do not make
+  // rows visible when RLS is enabled. Keep units read-only and tenant-scoped.
+  for(const name of ["employees","units","staff_unit_memberships"]){
+    await db.prepare("CREATE POLICY comm_runtime_fixture_read ON "+name+" FOR SELECT TO comm_runtime_fixture USING(org_id='walshken')",[]).run();
+  }
+  await db.prepare("CREATE POLICY comm_runtime_fixture_read ON organizations FOR SELECT TO comm_runtime_fixture USING(id='walshken')",[]).run();
+  await db.prepare("CREATE POLICY comm_runtime_fixture_audit ON audit FOR INSERT TO comm_runtime_fixture WITH CHECK(org_id='walshken')",[]).run();
+  await db.prepare(`CREATE POLICY comm_runtime_fixture_notice ON notifications FOR INSERT TO comm_runtime_fixture
+    WITH CHECK ((href='/staff/messages' OR href LIKE '/staff/messages?conversation=%') AND EXISTS(
+      SELECT 1 FROM employees e WHERE e.id=notifications.employee_id AND e.org_id='walshken'))`,[]).run();
   await db.transaction(async tx=>{
     await tx.prepare("SET LOCAL ROLE comm_runtime_fixture",[]).run();
     assert.equal((await tx.prepare("SELECT has_table_privilege(current_user,'units','UPDATE') allowed",[]).first()).allowed,false);
+    assert.equal((await tx.prepare("SELECT count(*)::int n FROM units WHERE id='qa-finance' AND org_id='walshken'",[]).first()).n,1);
+    assert.equal((await tx.prepare("SELECT count(*)::int n FROM employees WHERE org_id='qa-other-org'",[]).first()).n,0);
     assert.equal((await communicationVisibility(tx,adminActor,{kind:"department",target:"qa-finance",hidden:true})).status,200);
     assert.equal((await communicationVisibility(tx,adminActor,{kind:"department",target:"qa-finance",hidden:false})).status,200);
     assert.equal((await communicationVisibility(tx,adminActor,{kind:"employee",target:finance.id,hidden:true})).status,200);
