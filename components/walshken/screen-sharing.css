@@ -1,5 +1,43 @@
-/* Isolated persistent employee sharing controls; other portal styles unchanged. */
-.persistent-screen-sharing{position:relative;z-index:1000}
+/* Employee-only reserved dock. The persistent publisher remains in staff/layout. */
+.screen-share-shell{display:grid;grid-template-rows:minmax(0,1fr) auto;height:var(--screen-share-viewport-height,100dvh);min-width:0;overflow:hidden}
+.screen-share-content{min-width:0;min-height:0;overflow:auto;overscroll-behavior:contain}
+.screen-share-content>.workspace{min-height:100%}
+@media(min-width:1021px){.screen-share-content>.staff-premium .staff-sidebar{height:var(--screen-share-content-height,100dvh)}}
+/* Messaging uses the space remaining above the dock, not the full window. */
+.screen-share-content>.staff-messaging-page{height:100%;min-height:0}
+.screen-share-content>.staff-messaging-page .workspace-body{display:grid;grid-template-rows:minmax(48px,auto) minmax(0,1fr);height:100%;min-height:0}
+.screen-share-content>.staff-messaging-page .workspace-main{min-height:0}
+.screen-share-content>.staff-messaging-page .chat-workspace{height:auto;min-height:0;flex:1 1 0}
+.screen-share-content>.staff-messaging-page .chat-main{overflow-y:auto}
+.screen-share-content>.staff-messaging-page .chat-compose{flex-shrink:0}
+.screen-share-content>.staff-messaging-page .chat-header{flex-shrink:0}
+
+/* The dock is a separate normal-flow grid row, never a fixed overlay. */
+.persistent-screen-sharing{min-width:0;background:var(--shell,#f6f8fc)}
+.persistent-screen-sharing .screen-share-dock{display:flex;justify-content:flex-end;padding:4px max(12px,env(safe-area-inset-right)) max(6px,env(safe-area-inset-bottom));min-width:0}
+.persistent-screen-sharing .screen-share-control{display:flex;flex-direction:column;align-items:flex-end;max-width:100%;gap:5px}
+.persistent-screen-sharing .screen-share-bubble{position:relative;display:inline-flex;align-items:center;justify-content:center;gap:6px;min-width:44px;height:44px;padding:0 11px;border:1px solid #d7e3f2;border-radius:999px;color:#1644b0;background:#fff;box-shadow:0 3px 13px #152b531c;font:inherit;cursor:pointer}
+.persistent-screen-sharing .screen-share-bubble:hover,.persistent-screen-sharing .screen-share-bubble[aria-expanded=true]{background:#edf3ff;border-color:#a9bdeb}
+.persistent-screen-sharing .screen-share-bubble:focus-visible,.persistent-screen-sharing .screen-share-close:focus-visible{outline:2px solid #2455d6;outline-offset:2px}
+.persistent-screen-sharing .screen-share-dot{position:absolute;right:2px;top:2px;width:10px;height:10px;border:2px solid #fff;border-radius:50%;background:#94a3b8}
+.persistent-screen-sharing [data-sharing=authorized] .screen-share-dot{background:#25834f}
+.persistent-screen-sharing .screen-share-dot[data-attention=true]{background:#ce8a17}
+.persistent-screen-sharing [data-sharing=live] .screen-share-bubble{color:#a91f1f;border-color:#e7baba;background:#fff6f6}
+.persistent-screen-sharing [data-sharing=live] .screen-share-dot{background:#c62828}
+.persistent-screen-sharing .screen-share-live-label{font-size:12px;font-weight:700}
+.persistent-screen-sharing .screen-share-panel{width:min(350px,calc(100vw - 24px));max-width:100%;box-sizing:border-box;max-height:min(220px,max(78px,calc(var(--screen-share-viewport-height,100dvh)*.40)));overflow:auto;overscroll-behavior:contain;background:#fff;border:1px solid #dae4ef;border-radius:12px;padding:10px 12px;box-shadow:0 4px 18px #152b5314;color:#17263c;font-size:12px;line-height:1.45;display:grid;gap:7px}
+.persistent-screen-sharing .screen-share-heading{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.persistent-screen-sharing .screen-share-heading strong{font-size:13px}
+.persistent-screen-sharing [data-sharing=live] .screen-share-heading strong{color:#a91f1f}
+.persistent-screen-sharing .screen-share-close{display:grid;place-items:center;flex:none;width:32px;height:32px;border:0;border-radius:7px;background:#f1f5f9;color:#52637b;cursor:pointer}
+.persistent-screen-sharing .screen-share-panel p{margin:0;overflow-wrap:anywhere}
+.persistent-screen-sharing .screen-share-buttons{display:flex;flex-wrap:wrap;gap:6px}
+.persistent-screen-sharing .screen-share-buttons .btn{flex:1 1 auto;min-height:36px;font-size:12px;padding:7px 10px}
+.persistent-screen-sharing .screen-share-feedback{display:grid;gap:6px;overflow-wrap:anywhere}
+.persistent-screen-sharing .screen-share-feedback button{justify-self:end}
+@media(pointer:coarse){.persistent-screen-sharing .screen-share-buttons .btn,.persistent-screen-sharing .screen-share-close{min-height:44px}.persistent-screen-sharing .screen-share-close{min-width:44px}}
+
+/* Retain the existing explicit daily consent dialog, independent of the dock. */
 .persistent-screen-sharing .screen-consent-backdrop{position:fixed;inset:0;background:rgba(15,23,42,.52);display:grid;place-items:center;padding:20px;z-index:1002}
 .persistent-screen-sharing .screen-consent-card{width:min(100%,440px);max-height:90vh;overflow:auto;background:#fff;color:#17263c;border:1px solid #dae4ef;border-radius:16px;padding:24px;box-shadow:0 18px 70px rgba(15,23,42,.24);display:grid;gap:12px}
 .persistent-screen-sharing .screen-consent-card h2,.persistent-screen-sharing .screen-consent-card p{margin:0}
@@ -7,10 +45,3 @@
 .persistent-screen-sharing .screen-consent-card details p{margin-top:8px}
 .persistent-screen-sharing .screen-consent-card .row-actions{display:flex;gap:10px}
 .persistent-screen-sharing .screen-consent-card .row-actions button{flex:1}
-.persistent-screen-sharing .screen-share-status,.persistent-screen-sharing .screen-share-message{position:fixed;z-index:1001;right:18px;bottom:18px;width:min(460px,calc(100vw - 36px));box-sizing:border-box;background:#fff;border:1px solid #dae4ef;border-radius:12px;padding:14px 16px;box-shadow:0 8px 30px rgba(15,23,42,.17);color:#17263c;font-size:13px;line-height:1.45;display:grid;gap:9px}
-.persistent-screen-sharing .screen-share-live{border-left:5px solid #c62828}
-.persistent-screen-sharing .screen-share-live strong{display:block;color:#a91f1f}
-.persistent-screen-sharing .screen-share-buttons{display:flex;flex-wrap:wrap;gap:8px}
-.persistent-screen-sharing .screen-share-message{bottom:155px;z-index:1000}
-.persistent-screen-sharing .screen-share-message button{justify-self:end}
-@media(max-width:560px){.persistent-screen-sharing .screen-share-status,.persistent-screen-sharing .screen-share-message{right:10px;width:calc(100vw - 20px);bottom:10px}.persistent-screen-sharing .screen-share-message{bottom:170px}}
