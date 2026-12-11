@@ -11,7 +11,7 @@ export const workspaceActions = ["view", "create", "edit", "delete", "approve", 
 export type WorkspaceFeature = keyof typeof workspaceFeatures;
 export type WorkspaceAction = (typeof workspaceActions)[number];
 export type FeatureRule = {feature: WorkspaceFeature; action: WorkspaceAction; effect: "allow" | "deny"};
-export type WorkspaceAccess = {role:string; workspaceRules?:FeatureRule[]; customRoleInactive?:boolean};
+export type WorkspaceAccess = {role:string; workspaceRules?:FeatureRule[]; customRoleInactive?:boolean; it_super_admin?:boolean};
 
 export function staffFeatureAllowed(actor: WorkspaceAccess, feature: WorkspaceFeature, action: WorkspaceAction = "view") {
   if (actor.role === "super_admin") return true;
@@ -33,7 +33,9 @@ const sections: Record<string, WorkspaceFeature> = {
 };
 
 export function staffSectionAllowed(actor: WorkspaceAccess, section: string) {
-  if (section === "messages") return chat.some(feature => staffFeatureAllowed(actor, feature));
+  // Administrative oversight remains available without granting private
+  // message content or overriding individual chat feature permissions.
+  if (section === "messages") return actor.role==="admin" || actor.role==="super_admin" || actor.it_super_admin===true || chat.some(feature => staffFeatureAllowed(actor, feature));
   if (section === "calls") return calls.some(feature => staffFeatureAllowed(actor, feature));
   const feature = sections[section];
   return !feature || staffFeatureAllowed(actor, feature);
