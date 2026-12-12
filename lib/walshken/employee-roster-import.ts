@@ -363,7 +363,7 @@ export async function applyEmployeeRoster(db: Db, source: unknown, fingerprint: 
       const target = randomUUID();
       await run(tx,`INSERT INTO employees(id,org_id,employee_no,name,login_username,role,title,country,jurisdiction,time_zone,expected_hours)
         VALUES(?,?,?,'Walshken Super Admin','super-admin','super_admin','Workspace administrator','ZZ','','UTC',0)`,target,orgId,"WK-ONBOARDING-ADMIN");
-      await audit("Dedicated Super Admin created for MFA enrollment","employee",target);
+      await audit("Dedicated Super Admin created with optional login MFA","employee",target);
       accounts.push({row:null,name:"Walshken Super Admin",email:null,username:"super-admin",department:null,designation:"Workspace administrator",
         role:"super_admin",hold:null,...await issuePermanentPassword(target)});
     } else if (plan.admin) {

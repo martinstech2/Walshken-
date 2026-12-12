@@ -1,9 +1,10 @@
 "use client";
-import {useCallback,useEffect,useId,useRef,useState,type FormEvent,type ReactNode} from "react";
+import {useCallback,useEffect,useId,useLayoutEffect,useRef,useState,type FormEvent,type ReactNode} from "react";
 import {useRouter} from "next/navigation";
 import Link from "next/link";
 import {Room,RoomEvent,Track,type RemoteTrack} from "livekit-client";
 import {Icon} from "./brand";
+import {findSharingPanelPlacement,type SharingRect} from "./screen-sharing-placement";
 type Snapshot={own:any;pending:{id:string;reason:string;requesterLabel:string}|null;workActive:boolean;canManage:boolean;canViewLive:boolean;canConfigureAdminMonitoring:boolean;adminLiveMonitoringEnabled:boolean;owner:boolean;it:boolean;team:any[];alerts:any[];candidates:any[]};
 async function api(body?:Record<string,unknown>,team=false,keepalive=false){const r=await fetch("/api/workspace/screen-sharing"+(team?"?team=1":""),{method:body?"POST":"GET",cache:"no-store",keepalive,headers:body?{"Content-Type":"application/json"}:undefined,body:body?JSON.stringify(body):undefined});const j=await r.json();if(!r.ok)throw new Error(j.error??"Screen-sharing request failed.");return j;}
 function ConsentDialog({onAnswer,busy,pending}:{onAnswer:(decision:"Allowed"|"Denied",requestId?:string)=>void;busy:boolean;pending:string|null}){
@@ -32,10 +33,14 @@ async function chooseDisplay():Promise<CaptureResult>{
 }
 export function ScreenShareConsentPrompt({children}:{children:ReactNode}){
  const shellRef=useRef<HTMLDivElement>(null),contentRef=useRef<HTMLDivElement>(null);
- const dockRef=useRef<HTMLDivElement>(null),bubbleRef=useRef<HTMLButtonElement>(null);
+ const dockRef=useRef<HTMLDivElement>(null),bubbleRef=useRef<HTMLButtonElement>(null),panelRef=useRef<HTMLElement>(null);
+ const closeTimer=useRef<ReturnType<typeof setTimeout>|null>(null);
  const panelId=useId();
  const [expansion,setExpansion]=useState<"closed"|"hover"|"pinned">("closed");
  const expanded=expansion!=="closed";
+ const cancelClose=useCallback(()=>{if(closeTimer.current!==null){clearTimeout(closeTimer.current);closeTimer.current=null;}},[]);
+ const collapse=useCallback(()=>{cancelClose();setExpansion("closed");},[cancelClose]);
+ useEffect(()=>()=>cancelClose(),[cancelClose]);
  // Keep the footer and the actual application viewport disjoint, including
  // when the mobile keyboard changes the visual viewport. Do not move the
  // persistent publisher or intercept clicks intended for underlying controls.
@@ -54,22 +59,64 @@ export function ScreenShareConsentPrompt({children}:{children:ReactNode}){
   window.addEventListener("resize",resizeViewport);
   return()=>{observer.disconnect();viewport?.removeEventListener("resize",resizeViewport);window.removeEventListener("resize",resizeViewport);};
  },[]);
+ useLayoutEffect(()=>{
+  const panel=panelRef.current,content=contentRef.current,bubble=bubbleRef.current;
+  if(!expanded||!panel||!content||!bubble)return;
+  let frame=0;
+  const visibleRect=(node:Element):SharingRect|null=>{
+   const rect=node.getBoundingClientRect();
+   if(!rect.width||!rect.height||getComputedStyle(node).visibility==="hidden")return null;
+   return {left:rect.left,top:rect.top,right:rect.right,bottom:rect.bottom};
+  };
+  // Position only the fixed panel. Never alter the application row height or
+  // add padding to the composer. Use the real control rectangles, including
+  // dynamic composer height, mobile keyboard and scroll position.
+  const place=()=>{
+   const viewport=window.visualViewport,c=content.getBoundingClientRect(),b=bubble.getBoundingClientRect();
+   const viewLeft=viewport?.offsetLeft??0,viewTop=viewport?.offsetTop??0;
+   const viewRight=viewLeft+(viewport?.width??window.innerWidth);
+   const viewBottom=viewTop+(viewport?.height??window.innerHeight);
+   const bounds={left:Math.max(c.left,viewLeft)+8,top:Math.max(c.top,viewTop)+8,
+    right:Math.min(c.right,viewRight)-8,bottom:Math.min(c.bottom,b.top,viewBottom)-8};
+   const critical=[...content.querySelectorAll(".staff-sidebar,.workspace-bar,.chat-header,.chat-toolbar,.chat-compose,nav,input,textarea,select,[contenteditable=true]")].map(visibleRect).filter((v):v is SharingRect=>v!==null);
+   const controls=[...content.querySelectorAll("button,a[href],summary,[role=button],[role=link]")].map(visibleRect).filter((v):v is SharingRect=>v!==null);
+   const height=Math.min(220,Math.max(100,panel.scrollHeight+2));
+   // Prefer completely clear positions, and only if necessary use a smaller
+   // scrollable panel in the non-critical area. Never cover navigation or inputs.
+   const safe=findSharingPanelPlacement(bounds,height,[...critical,...controls]);
+   const fallback=safe&&safe.height>=92?safe:findSharingPanelPlacement(bounds,height,critical);
+   const chosen=fallback??safe;
+   if(!chosen||chosen.height<42){panel.removeAttribute("data-positioned");return;}
+   panel.style.left=chosen.left+"px";panel.style.top=chosen.top+"px";
+   panel.style.width=chosen.width+"px";panel.style.maxHeight=chosen.height+"px";
+   panel.setAttribute("data-positioned","true");
+  };
+  const schedule=()=>{cancelAnimationFrame(frame);frame=requestAnimationFrame(place);};
+  const observer=new ResizeObserver(schedule);
+  for(const node of [content,bubble,panel,...content.querySelectorAll(".chat-compose,.chat-header,.chat-toolbar,.workspace-bar,.staff-sidebar")])observer.observe(node);
+  const changes=new MutationObserver(schedule);
+  changes.observe(content,{childList:true,subtree:true,attributes:true,attributeFilter:["class","hidden"]});
+  place();
+  window.addEventListener("resize",schedule);window.addEventListener("scroll",schedule,true);
+  window.visualViewport?.addEventListener("resize",schedule);window.visualViewport?.addEventListener("scroll",schedule);
+  return()=>{cancelAnimationFrame(frame);observer.disconnect();changes.disconnect();window.removeEventListener("resize",schedule);window.removeEventListener("scroll",schedule,true);window.visualViewport?.removeEventListener("resize",schedule);window.visualViewport?.removeEventListener("scroll",schedule);};
+ },[expanded]);
  useEffect(()=>{
   if(!expanded)return;
   const outside=(event:Event)=>{
-   if(event.target instanceof Node&&!dockRef.current?.contains(event.target))setExpansion("closed");
+   if(event.target instanceof Node&&!dockRef.current?.contains(event.target))collapse();
   };
   const key=(event:KeyboardEvent)=>{
    if(event.key!=="Escape")return;
    const focused=dockRef.current?.contains(document.activeElement);
-   setExpansion("closed");
+   collapse();
    if(focused){event.preventDefault();bubbleRef.current?.focus({preventScroll:true});}
   };
   document.addEventListener("pointerdown",outside,true);
   document.addEventListener("focusin",outside);
   document.addEventListener("keydown",key);
   return()=>{document.removeEventListener("pointerdown",outside,true);document.removeEventListener("focusin",outside);document.removeEventListener("keydown",key);};
- },[expanded]);
+ },[expanded,collapse]);
  const router=useRouter();
  const [data,setData]=useState<Snapshot|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState(""),[sharing,setSharing]=useState(false),[viewers,setViewers]=useState<string[]>([]);
  const mounted=useRef(false),busyRef=useRef(false),sequence=useRef(0),captureRef=useRef<MediaStream|null>(null),publisher=useRef<Publisher|null>(null),timer=useRef<ReturnType<typeof setInterval>|null>(null);
@@ -217,21 +264,28 @@ export function ScreenShareConsentPrompt({children}:{children:ReactNode}){
    {consentRequired&&<ConsentDialog onAnswer={(d,r)=>void answer(d,r)} busy={busy} pending={pending?.id??null}/>}
    {showDock&&<div className="screen-share-dock">
     <div ref={dockRef} className="screen-share-control" data-sharing={sharing?"live":allowed?"authorized":"inactive"}
-     onPointerEnter={event=>{if(event.pointerType==="mouse"&&window.matchMedia("(hover: hover) and (pointer: fine)").matches)setExpansion(value=>value==="closed"?"hover":value);}}
-     onPointerLeave={()=>{setExpansion(value=>value==="hover"&&!dockRef.current?.contains(document.activeElement)?"closed":value);}}>
-     {expanded&&<section className="screen-share-panel" id={panelId} aria-label="Screen sharing controls">
-      <div className="screen-share-heading"><strong>{status}</strong><button className="screen-share-close" type="button" aria-label="Collapse sharing controls" onClick={()=>{setExpansion("closed");bubbleRef.current?.focus({preventScroll:true});}}><Icon name="close" size={17}/></button></div>
+     onPointerEnter={event=>{cancelClose();if(event.pointerType==="mouse"&&window.matchMedia("(hover: hover) and (pointer: fine)").matches)setExpansion(value=>value==="closed"?"hover":value);}}
+     onPointerLeave={event=>{
+      if(event.pointerType!=="mouse")return;
+      cancelClose();
+      // The popup can sit above the composer, leaving a gap to the bubble.
+      // A brief grace period permits moving across it without an invisible
+      // pointer-blocking bridge over the Send button.
+      closeTimer.current=setTimeout(()=>{setExpansion(value=>value==="hover"?"closed":value);closeTimer.current=null;},450);
+     }}>
+     <button ref={bubbleRef} type="button" className="screen-share-bubble" aria-label={status+(error?". Attention required.":"")+". "+(expanded?"Collapse":"Open")+" sharing controls"} aria-expanded={expanded} aria-controls={panelId}
+      onClick={()=>{cancelClose();setExpansion(value=>value==="closed"?"pinned":"closed");}}>
+      <Icon name="technology" size={21}/>{sharing&&<span className="screen-share-live-label">Live</span>}<span className="screen-share-dot" data-attention={Boolean(error||notice)} aria-hidden="true"/>
+     </button>
+     <section ref={panelRef} className="screen-share-panel" id={panelId} aria-label="Screen sharing controls" aria-hidden={!expanded} inert={!expanded||undefined} data-open={expanded}>
+      <div className="screen-share-heading"><strong>{status}</strong><button className="screen-share-close" type="button" aria-label="Collapse sharing controls" onClick={()=>{collapse();bubbleRef.current?.focus({preventScroll:true});}}><Icon name="close" size={17}/></button></div>
       {detail&&<p>{detail}</p>}
       {(sharing||allowed)&&<div className="screen-share-buttons">
        {sharing?<button className="btn btn-danger btn-small" onClick={()=>void stop()}>Stop sharing</button>:<button className="btn btn-blue btn-small" disabled={busy||!data?.workActive||Boolean(pending)} onClick={()=>void start()}>Start sharing</button>}
        <button className="btn btn-outline btn-small" disabled={busy} onClick={()=>void revoke()}>Revoke permission</button>
       </div>}
       {(notice||error)&&<div className="screen-share-feedback" role={error?"alert":"status"}><span>{error||notice}</span><button type="button" className="btn btn-outline btn-small" aria-label="Dismiss sharing message" onClick={()=>{setNotice("");setError("");}}>Dismiss</button></div>}
-     </section>}
-     <button ref={bubbleRef} type="button" className="screen-share-bubble" aria-label={status+(error?". Attention required.":"")+". "+(expanded?"Collapse":"Open")+" sharing controls"} aria-expanded={expanded} aria-controls={expanded?panelId:undefined}
-      onClick={()=>setExpansion(value=>value==="pinned"?"closed":"pinned")}>
-      <Icon name="technology" size={21}/>{sharing&&<span className="screen-share-live-label">Live</span>}<span className="screen-share-dot" data-attention={Boolean(error||notice)} aria-hidden="true"/>
-     </button>
+     </section>
      <span className="sr-only" role="status">{status}{sharing&&viewers.length?". Viewing: "+viewers.join(", "):""}{error?". "+error:""}{notice?". "+notice:""}</span>
     </div>
    </div>}

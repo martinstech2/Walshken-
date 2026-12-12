@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
+import {findSharingPanelPlacement} from "../components/walshken/screen-sharing-placement.ts";
 import {createHmac,randomBytes} from "node:crypto";
 import {withPinnedTime} from "./helpers/pinned-time.mjs";
 import {passwordHash} from "../lib/walshken/passwords.ts";
@@ -201,5 +202,29 @@ try{
  assert.match(publisherSource,/p\.canViewMonitoring&&\(actor\.role==="admin"\|\|p\.session\?\.live\)/);
  assert.match(publisherSource,/>View Monitoring<\/button>/);
  assert.match(publisherSource,/data\?\.canConfigureAdminMonitoring&&/);
+ // Test the actual placement algorithm against protected control rectangles.
+ const rect=(left,top,right,bottom)=>({left,top,right,bottom});
+ const layouts=[
+  {name:"desktop",bounds:rect(8,8,1432,838),controls:[rect(0,0,230,900),rect(230,0,1440,60),rect(550,72,1440,134),rect(550,700,1440,846)]},
+  {name:"mobile portrait",bounds:rect(8,8,382,780),controls:[rect(0,0,390,60),rect(0,66,390,132),rect(0,640,390,790)]},
+  {name:"mobile keyboard",bounds:rect(8,8,382,366),controls:[rect(0,0,390,52),rect(0,54,390,104),rect(0,267,390,375)]},
+  {name:"narrow workspace",bounds:rect(8,8,312,464),controls:[rect(0,0,320,55),rect(0,56,320,112),rect(0,310,320,472)]}
+ ];
+ for(const {name,bounds,controls} of layouts){
+  const p=findSharingPanelPlacement(bounds,180,controls);
+  assert.ok(p,name+" has a clear overlay position");
+  assert.ok(p.left>=bounds.left&&p.top>=bounds.top&&p.left+p.width<=bounds.right&&p.top+p.height<=bounds.bottom,name+" stays within viewport");
+  assert.ok(controls.every(r=>p.left+p.width<=r.left||p.left>=r.right||p.top+p.height<=r.top||p.top>=r.bottom),name+" does not obstruct protected controls");
+ }
+ assert.equal(findSharingPanelPlacement(rect(8,8,382,366),180,[rect(0,0,390,375)]),null);
+ const widgetCss=readFileSync(new URL("../components/walshken/screen-sharing.css",import.meta.url),"utf8");
+ assert.match(widgetCss,/grid-template-rows:minmax\(0,1fr\) var\(--screen-share-dock-height\)/);
+ assert.match(widgetCss,/\.screen-share-panel\{position:fixed;/);
+ assert.match(widgetCss,/\.screen-share-panel\[data-open=true\]\[data-positioned=true\]/);
+ assert.match(publisherSource,/onPointerEnter=/);
+ assert.match(publisherSource,/onPointerLeave=/);
+ assert.match(publisherSource,/document\.addEventListener\("pointerdown",outside,true\)/);
+ assert.match(publisherSource,/aria-expanded=\{expanded\}/);
+ console.log("PASS responsive consent overlay geometry, independent fixed panel layout and pointer interaction contracts");
  console.log("PASS isolated screen-sharing consent, denial, repeat requests, default-off Admin monitoring policy, MFA-authorized enable/disable, scoped joins, active-viewer revocation, cached participant removal, consent management in both states, protected audits, shift-bound provider contract and navigation.");
 }finally{await close();}

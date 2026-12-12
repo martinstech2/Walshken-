@@ -4,7 +4,7 @@ import { databaseAtCapacity, workspaceDatabase, type Db } from "./database";
 export type { Db } from "./database";
 import type { SiteCatalog } from "./public-catalog";
 import { countries, divisions, homepage, type Role } from "./catalog";
-import { optionalAdminMfaEnabled, protectedStaffOwner, protectedStaffRole, staffIdentityEnabled, staffMfaChallengeApplies } from "./staff-identity-policy";
+import { optionalAdminMfaEnabled, protectedStaffRole, staffIdentityEnabled, staffMfaChallengeApplies } from "./staff-identity-policy";
 
 export class AppError extends Error {
   constructor(public status: number, message: string) { super(message); }
@@ -19,9 +19,14 @@ export type Actor = {
 };
 export const orgId = "walshken";
 type StaffMfaPolicyActor = Pick<Actor,"role"> & Partial<Pick<Actor,"employee_no"|"it_super_admin">>;
+// Super Admin login enrollment is optional in the existing staff identity
+// system. This does NOT bypass any confirmed factor, and protected operations
+// still perform their own fresh-factor checks. Legacy login and Admin policy
+// are unchanged.
 export const staffMfaRequired = (actor: StaffMfaPolicyActor) =>
-  optionalAdminMfaEnabled() ? protectedStaffOwner(actor) : actor.it_super_admin === true ? false : staffIdentityEnabled()
-  ? protectedStaffRole(actor.role) : process.env.WALSHKEN_REQUIRE_STAFF_MFA === "1";
+  actor.it_super_admin === true ? false : staffIdentityEnabled()
+  ? actor.role === "admin" && !optionalAdminMfaEnabled()
+  : process.env.WALSHKEN_REQUIRE_STAFF_MFA === "1";
 export const staffMfaAvailable = (actor:StaffMfaPolicyActor) => !staffIdentityEnabled() ||
   (protectedStaffRole(actor.role) && (optionalAdminMfaEnabled() || actor.it_super_admin!==true));
 export const needsStaffMfa = (actor: Actor) => staffMfaRequired(actor) && !actor.mfa_enabled;
