@@ -149,9 +149,9 @@ export async function verifyStaffIdentity({request,admin,adminMfa,enroll,db,secr
   try {
     await resetLimits();
     const ownerProfile=await request("view/profile",200,admin);
-    assert.equal(ownerProfile.mfaRequired,true);
+    assert.equal(ownerProfile.mfaRequired,false);
     assert.equal(ownerProfile.mfaAvailable,true);
-    await request("mfa/disable",409,admin,{password:admin.password});
+    await request("mfa/disable",401,admin,{password:admin.password});
     const optional=account("optional-admin@walshken.test");
     const username="optional-admin";
     const {code}=await request("employees/add",201,admin,{name:"Optional MFA Admin",email:optional.email,username,employeeNo:"OPTIONAL-ADMIN",role:"admin"});
@@ -188,6 +188,35 @@ export async function verifyStaffIdentity({request,admin,adminMfa,enroll,db,secr
     assert.equal(superProfile.mfaAvailable,true);
     await request("session/login",200,optional,{identifier:username,password:optional.password});
     await request("view/employees",200,optional);
+    // A voluntarily enrolled Super Admin must still verify MFA on both aliases.
+    await resetLimits();
+    const superFactor=await enroll(optional);
+    assert.equal((await request("view/profile",200,optional)).row.mfa_enabled,1);
+    const passwordOnly={...optional,cookie:""};
+    assert.equal((await login(passwordOnly,428)).authenticatorRequired,true);
+    await request("session/login",428,null,{identifier:username,password:optional.password});
+    await login(passwordOnly,200,superFactor.recoveryCodes[0]);
+    const oldSession=passwordOnly.cookie;
+    await request("mfa/disable",401,optional,{password:optional.password});
+    await request("mfa/disable",200,optional,{password:optional.password,code:superFactor.recoveryCodes[1]});
+    await request("view/profile",401,{cookie:oldSession});
+    await resetLimits();
+    await request("session/login",200,optional,{identifier:username,password:optional.password});
+    assert.equal((await request("view/profile",200,optional)).row.mfa_enabled,0);
+    await login(optional,200);
+    await request("view/employees",200,optional);
+    // The former Owner/bootstrap exception is removed. Existing enrolled
+    // authenticators are honored, then explicitly disabled via Profile.
+    await resetLimits();
+    await request("session/login",428,null,{identifier:admin.email,password:admin.password});
+    await request("mfa/disable",200,admin,{password:admin.password,code:adminMfa.recoveryCodes[2]});
+    await request("view/profile",401,admin);
+    await login(admin,200);
+    const ownerWithoutMfa=await request("view/profile",200,admin);
+    assert.equal(ownerWithoutMfa.mfaRequired,false);
+    assert.equal(ownerWithoutMfa.row.mfa_enabled,0);
+    await request("view/employees",200,admin);
+    await request("governance/appoint-super",409,admin,{employee:candidate.id,password:admin.password,code:"000000"});
     // Lower staff roles do not inherit administrative permissions or MFA-policy changes.
     await request("mfa/setup",403,mailbox,{password:mailbox.password});
     console.log("PASS opt-in Admin and Super Admin email/username password-only sign-in, optional authenticator enrollment and removal, factor enforcement, recovery-code cleanup, session revocation, and protected Owner approval");

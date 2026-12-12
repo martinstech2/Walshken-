@@ -17,8 +17,8 @@ export function StaffSecurity({ enabled, required }: { enabled: boolean; require
     <a className="btn btn-blue btn-small" href="/staff">Continue to staff sign in</a>
   </Panel>;
 
-  return <Panel title="Two-factor authentication" note={enabled?"Your authenticator is enabled. It stays active until a replacement is verified."
-      :required?"Set up your authenticator to access the workspace.":"Optional: enable an authenticator for an extra layer of protection. Without it, sign in with your email or username and password."}>
+  return <Panel title="Two-factor authentication" note={enabled?(required?"Your authenticator is enabled. It stays active until a replacement is verified.":"Your authenticator is enabled and is required at sign-in until you disable it below.")
+      :required?"Set up your authenticator to access the workspace.":"Optional: enable an authenticator for an extra layer of protection. Without it, sign in with your email or username and password. Some protected administrative actions still require a fresh authenticator code."}>
     {setup?.setupKey ? <>
       <div className="access-code">
         <strong>Authenticator setup key</strong>

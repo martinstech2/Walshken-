@@ -1,5 +1,5 @@
-/* Employee-only reserved dock. The persistent publisher remains in staff/layout. */
-.screen-share-shell{display:grid;grid-template-rows:minmax(0,1fr) auto;height:var(--screen-share-viewport-height,100dvh);min-width:0;overflow:hidden}
+/* Reserve only the 44px bubble row, regardless of popup state. */
+.screen-share-shell{--screen-share-dock-height:calc(48px + max(6px,env(safe-area-inset-bottom)));display:grid;grid-template-rows:minmax(0,1fr) var(--screen-share-dock-height);height:var(--screen-share-viewport-height,100dvh);min-width:0;overflow:hidden}
 .screen-share-content{min-width:0;min-height:0;overflow:auto;overscroll-behavior:contain}
 .screen-share-content>.workspace{min-height:100%}
 @media(min-width:1021px){.screen-share-content>.staff-premium .staff-sidebar{height:var(--screen-share-content-height,100dvh)}}
@@ -12,10 +12,10 @@
 .screen-share-content>.staff-messaging-page .chat-compose{flex-shrink:0}
 .screen-share-content>.staff-messaging-page .chat-header{flex-shrink:0}
 
-/* The dock is a separate normal-flow grid row, never a fixed overlay. */
+/* The bubble remains in its own row; the panel is a fixed, independent overlay. */
 .persistent-screen-sharing{min-width:0;background:var(--shell,#f6f8fc)}
 .persistent-screen-sharing .screen-share-dock{display:flex;justify-content:flex-end;padding:4px max(12px,env(safe-area-inset-right)) max(6px,env(safe-area-inset-bottom));min-width:0}
-.persistent-screen-sharing .screen-share-control{display:flex;flex-direction:column;align-items:flex-end;max-width:100%;gap:5px}
+.persistent-screen-sharing .screen-share-control{display:flex;align-items:center;max-width:100%;height:44px}
 .persistent-screen-sharing .screen-share-bubble{position:relative;display:inline-flex;align-items:center;justify-content:center;gap:6px;min-width:44px;height:44px;padding:0 11px;border:1px solid #d7e3f2;border-radius:999px;color:#1644b0;background:#fff;box-shadow:0 3px 13px #152b531c;font:inherit;cursor:pointer}
 .persistent-screen-sharing .screen-share-bubble:hover,.persistent-screen-sharing .screen-share-bubble[aria-expanded=true]{background:#edf3ff;border-color:#a9bdeb}
 .persistent-screen-sharing .screen-share-bubble:focus-visible,.persistent-screen-sharing .screen-share-close:focus-visible{outline:2px solid #2455d6;outline-offset:2px}
@@ -25,7 +25,9 @@
 .persistent-screen-sharing [data-sharing=live] .screen-share-bubble{color:#a91f1f;border-color:#e7baba;background:#fff6f6}
 .persistent-screen-sharing [data-sharing=live] .screen-share-dot{background:#c62828}
 .persistent-screen-sharing .screen-share-live-label{font-size:12px;font-weight:700}
-.persistent-screen-sharing .screen-share-panel{width:min(350px,calc(100vw - 24px));max-width:100%;box-sizing:border-box;max-height:min(220px,max(78px,calc(var(--screen-share-viewport-height,100dvh)*.40)));overflow:auto;overscroll-behavior:contain;background:#fff;border:1px solid #dae4ef;border-radius:12px;padding:10px 12px;box-shadow:0 4px 18px #152b5314;color:#17263c;font-size:12px;line-height:1.45;display:grid;gap:7px}
+.persistent-screen-sharing .screen-share-panel{position:fixed;z-index:12;left:0;top:0;width:min(350px,calc(100vw - 16px));box-sizing:border-box;max-height:220px;overflow:auto;overscroll-behavior:contain;background:#fff;border:1px solid #dae4ef;border-radius:12px;padding:10px 12px;box-shadow:0 8px 28px #152b5329;color:#17263c;font-size:12px;line-height:1.45;display:grid;gap:7px;opacity:0;visibility:hidden;pointer-events:none;transition:opacity .15s ease,visibility 0s linear .15s}
+.persistent-screen-sharing .screen-share-panel[data-open=true][data-positioned=true]{opacity:1;visibility:visible;pointer-events:auto;transition-delay:0s}
+.screen-share-shell:has(.staff-sidebar.open) .screen-share-panel{visibility:hidden;pointer-events:none}
 .persistent-screen-sharing .screen-share-heading{display:flex;align-items:center;justify-content:space-between;gap:6px}
 .persistent-screen-sharing .screen-share-heading strong{font-size:13px}
 .persistent-screen-sharing [data-sharing=live] .screen-share-heading strong{color:#a91f1f}

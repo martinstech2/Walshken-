@@ -100,11 +100,19 @@ async function enroll(account) {
 admin.email=process.env.WALSHKEN_ADMIN_EMAIL;
 await request("view/profile",401);
 await request("session/bootstrap",200,admin,{email:admin.email,password:admin.password,name:"Part B QA Admin",code:process.env.WALSHKEN_SETUP_CODE});
-assert.deepEqual(await request("view/profile",200,admin),{mfaRequired:true,enrollmentOnly:true});
-await request("view/employees",403,admin);
-await request("organization/add",403,admin,{kind:"Department",name:"QA Department"});
+if(testIdentity){
+  const profile=await request("view/profile",200,admin);
+  assert.equal(profile.mfaRequired,false);
+  assert.equal(profile.mfaAvailable,true);
+  assert.equal(Boolean(profile.enrollmentOnly),false);
+  await request("view/employees",200,admin);
+}else{
+  assert.deepEqual(await request("view/profile",200,admin),{mfaRequired:true,enrollmentOnly:true});
+  await request("view/employees",403,admin);
+  await request("organization/add",403,admin,{kind:"Department",name:"QA Department"});
+}
 const adminMfa=await enroll(admin);
-await request("mfa/disable",409,admin,{password:admin.password});
+await request("mfa/disable",testIdentity?401:409,admin,{password:admin.password});
 if (testIdentity) {
   const {workspaceDatabase}=await import("../lib/walshken/database.ts");
   const {verifyStaffIdentity}=await import("./verify-staff-identity.mjs");
