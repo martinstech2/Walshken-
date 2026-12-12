@@ -3,7 +3,7 @@ import { passwordMatches } from "../lib/walshken/passwords.ts";
 import { localRosterDatabase } from "../ops/import-employee-roster.mjs";
 import { applyEmployeeRoster, planEmployeeRoster } from "../lib/walshken/employee-roster-import.ts";
 import { login } from "../lib/walshken/auth.ts";
-import { actorFor, needsStaffMfa, requireSuper } from "../lib/walshken/server.ts";
+import { actorFor, needsStaffMfa, requireSuper, staffMfaAvailable } from "../lib/walshken/server.ts";
 
 delete process.env.DATABASE_URL;
 delete process.env.VERCEL_ENV;
@@ -71,14 +71,19 @@ try {
     const actor = await actorFor(db,cookie);
     assert.equal(actor.role,account.role);
     if (actor.role==="employee") assert.throws(()=>requireSuper(actor),/Super Admin access/);
-    else assert.equal(needsStaffMfa(actor),true);
+    else if(actor.role==="super_admin"){
+       assert.equal(needsStaffMfa(actor),false);
+       assert.equal(staffMfaAvailable(actor),true);
+       assert.equal(Boolean(actor.mfa_enabled),false);
+       assert.doesNotThrow(()=>requireSuper(actor));
+     }else assert.equal(needsStaffMfa(actor),true);
   }
   const repeat = await planEmployeeRoster(db,source,{dedicatedAdmin:true});
   let rerun;
   await applyEmployeeRoster(db,source,repeat.fingerprint,{dedicatedAdmin:true},async data=>{rerun=data;});
   assert.ok(rerun.accounts.every(row=>!row.initialPassword));
   assert.equal((await db.prepare("SELECT COUNT(*)::int AS total FROM staff_onboarding_roster",[]).first()).total,4);
-  console.log("PASS roster matching, review holds, atomic permanent password issuance, stable repeat imports, protected cleanup, staff sign-in and Super Admin MFA enforcement in an isolated database");
+  console.log("PASS roster matching, review holds, atomic permanent password issuance, stable repeat imports, protected cleanup, staff sign-in and optional Super Admin MFA in an isolated database");
 } finally {
   delete globalThis.walshkenLocal;
   await close();
@@ -113,10 +118,15 @@ try {
     const token=response.headers.get("set-cookie").split(";")[0].split("=")[1];
     const actor=await actorFor(second.db,token);
     assert.equal(actor.role,account.role);
-    if (account.role==="super_admin") assert.equal(needsStaffMfa(actor),true);
+    if (account.role==="super_admin"){
+       assert.equal(needsStaffMfa(actor),false);
+       assert.equal(staffMfaAvailable(actor),true);
+       assert.equal(Boolean(actor.mfa_enabled),false);
+       assert.doesNotThrow(()=>requireSuper(actor));
+     }
     else assert.throws(()=>requireSuper(actor),/Super Admin access/);
   }
   const repeat=await planEmployeeRoster(second.db,input,options);
   assert.equal(repeat.selected.filter(r=>r.mayIssue).length,0);
-  console.log("PASS existing 42-profile provisioning, 10 unchanged email holds, 43 distinct initial passwords, sign-in and MFA enrollment gate in disposable QA");
+  console.log("PASS existing 42-profile provisioning, 10 unchanged email holds, 43 distinct initial passwords, sign-in and optional Super Admin MFA in disposable QA");
 } finally { delete globalThis.walshkenLocal; await second.close(); }
